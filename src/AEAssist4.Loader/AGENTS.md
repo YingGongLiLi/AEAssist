@@ -33,6 +33,7 @@ Dalamud 插件入口，对 `AEAssist4` 零编译期依赖，以纯反射将 Core
 - `RuntimeLayout.Resolve` 为运行时根唯一判定点（可写就地更新，否则 `{PluginConfigDir}/Runtime`），Core 固定落 `{运行时根}/Core`；仅替换/删除当前作用域受 `runtime-state.json` 管理的文件，含 `.acr-source.json` 的外部 ACR 整包跳过，官方时间轴只管 `Timelines/_baseline/`。
 - 事务回滚：Core 写 `pendingApply`（备份至 `{ConfigDir}/RuntimeBackup/<releaseId>`，加载确认后清理），可选包写 `pendingModuleApply`（应用后即刻清理），崩溃残留由 `Rollback`/`RollbackModule` 恢复。
 - 配置 `{ConfigDir}/loader.config.json`，Debug 强制跳过在线更新；支持 `AEASSIST4_INDEX_URL`、`AEASSIST4_SKIP_UPDATE=1`。`UpdateWindow`/`LoaderTheme` 纯 `ImGui` + `ImRaii` 实现（不依赖 `ImGuiEx`），网络/哈希异步在后台任务执行（`[SuppressMessage]` 豁免 `AEAS0010`/`AEAS0011`）。
+- PvP 本地分支扩展：`LoadLocalOnlyAsync` 启动期与每小时循环调用 `.workbuddy/scripts/pvp-sync.ps1`（仅本仓库 `Output/Release` 下存在）。启动期传 `-NoReload`（脚本在 Core 加载前运行，构建产物由本次加载直接读取）；会话内每小时检查在合并/重建成功后由脚本脱离进程树启动 `pvp-reload.ps1`，动态发现 OTFFXIVTools MCPBridge 实例并 stop/start `AEAssist4.Loader`。两条路径都传 `-GamePid`（`Environment.ProcessId`）以便多开时只重载当前游戏进程对应的插件。
 
 ## 失败路径与约定
 

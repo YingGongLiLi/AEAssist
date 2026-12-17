@@ -767,7 +767,7 @@ internal sealed class RuntimeUpdateService : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var layout = ResolveLayout();
         _updateLog.Info("Version selection is disabled; loading the installed content.");
-        await RunPvpAutoMergeAsync(layout, cancellationToken).ConfigureAwait(false);
+        await RunPvpAutoMergeAsync(layout, cancellationToken, allowAutoReload: false).ConfigureAwait(false);
         StartPvpHourlyLoop(layout);
         if (_disposed || Volatile.Read(ref _activeOperationId) != opId)
             return;
@@ -795,7 +795,7 @@ internal sealed class RuntimeUpdateService : IDisposable
                 while (!token.IsCancellationRequested)
                 {
                     await Task.Delay(TimeSpan.FromHours(1), token).ConfigureAwait(false);
-                    await RunPvpAutoMergeAsync(layout, token).ConfigureAwait(false);
+                    await RunPvpAutoMergeAsync(layout, token, allowAutoReload: true).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -812,7 +812,7 @@ internal sealed class RuntimeUpdateService : IDisposable
     // 本地模式加载 Core 前先跑一次 PvP 分支的 git 自动合并与增量构建：
     // 仅当 loader 位于本仓库 Output/Release（或 Debug）下且同步脚本存在时生效，
     // 单测与常规安装路径下脚本不存在，直接跳过。
-    private async Task RunPvpAutoMergeAsync(RuntimeLayoutSnapshot layout, CancellationToken cancellationToken)
+    private async Task RunPvpAutoMergeAsync(RuntimeLayoutSnapshot layout, CancellationToken cancellationToken, bool allowAutoReload)
     {
         try
         {
@@ -824,7 +824,7 @@ internal sealed class RuntimeUpdateService : IDisposable
                 return;
 
             _updateLog.Info("PvP auto-merge: start " + script);
-            using var process = new Process { StartInfo = CreatePvpSyncStartInfo(script, repoRoot) };
+            using var process = new Process { StartInfo = CreatePvpSyncStartInfo(script, repoRoot, allowAutoReload) };
             if (!process.Start())
             {
                 _updateLog.Warn("PvP auto-merge: failed to start powershell.");
@@ -880,7 +880,7 @@ internal sealed class RuntimeUpdateService : IDisposable
         }
     }
 
-    private static ProcessStartInfo CreatePvpSyncStartInfo(string script, string repoRoot)
+    private static ProcessStartInfo CreatePvpSyncStartInfo(string script, string repoRoot, bool allowAutoReload)
     {
         var psi = new ProcessStartInfo
         {
@@ -897,6 +897,13 @@ internal sealed class RuntimeUpdateService : IDisposable
         psi.ArgumentList.Add("-File");
         psi.ArgumentList.Add(script);
         psi.ArgumentList.Add("-NoTests");
+        // 让重载器只挑运行本 loader 的游戏进程对应的 bridge（多开时避免 reload 错客户端）。
+        psi.ArgumentList.Add("-GamePid");
+        psi.ArgumentList.Add(Environment.ProcessId.ToString());
+        // 启动期脚本跑在 Core 加载之前，构建结果会被本次加载直接读取，无需立刻再重载一次；
+        // 只有会话内每小时检查时才在合并/重建成功后自动 stop/start Loader。
+        if (!allowAutoReload)
+            psi.ArgumentList.Add("-NoReload");
         return psi;
     }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
@@ -757,21 +758,127 @@ internal sealed class RuntimeUpdateService : IDisposable
             }
         });
 
-    private Task LoadLocalOnlyAsync(long opId, CancellationToken cancellationToken)
+    private async Task LoadLocalOnlyAsync(long opId, CancellationToken cancellationToken)
     {
         if (_disposed || Volatile.Read(ref _activeOperationId) != opId)
-            return Task.CompletedTask;
+            return;
 
         cancellationToken.ThrowIfCancellationRequested();
         var layout = ResolveLayout();
         _updateLog.Info("Version selection is disabled; loading the installed content.");
+        await RunPvpAutoMergeAsync(cancellationToken).ConfigureAwait(false);
+        if (_disposed || Volatile.Read(ref _activeOperationId) != opId)
+            return;
+        cancellationToken.ThrowIfCancellationRequested();
 #if DEBUG
         string? localVersion = null;
 #else
         var localVersion = ResolveInstalledVersion(_stateStore.Load(), layout);
 #endif
         Complete(opId, new UpdateOutcome(false, layout.RuntimeRoot, localVersion, Localization.Get("updater.disabled")));
-        return Task.CompletedTask;
+    }
+
+    // 本地模式加载 Core 前先跑一次 PvP 分支的 git 自动合并与增量构建：
+    // 仅当 loader 位于本仓库 Output/Release（或 Debug）下且同步脚本存在时生效，
+    // 单测与常规安装路径下脚本不存在，直接跳过。
+    private async Task RunPvpAutoMergeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var loaderDir = Path.GetDirectoryName(typeof(RuntimeUpdateService).Assembly.Location);
+            if (string.IsNullOrEmpty(loaderDir))
+                return;
+
+            var repoRoot = Path.GetFullPath(Path.Combine(loaderDir, "..", "..", ".."));
+            var script = Path.Combine(repoRoot, ".workbuddy", "scripts", "pvp-sync.ps1");
+            if (!File.Exists(script))
+                return;
+
+            _updateLog.Info("PvP auto-merge: start " + script);
+            using var process = new Process { StartInfo = CreatePvpSyncStartInfo(script, repoRoot) };
+            if (!process.Start())
+            {
+                _updateLog.Warn("PvP auto-merge: failed to start powershell.");
+                return;
+            }
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromMinutes(3));
+            var timedOut = false;
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                timedOut = true;
+                try
+                {
+                    if (!process.HasExited)
+                        process.Kill(entireProcessTree: true);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+                {
+                    // 进程可能已退出或被系统终止。
+                }
+            }
+
+            if (timedOut)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    throw new OperationCanceledException(cancellationToken);
+                _updateLog.Warn("PvP auto-merge: timed out after 180s.");
+                return;
+            }
+
+            var stdout = await stdoutTask.ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+            var tail = TailLines((stdout + Environment.NewLine + stderr).Trim(), 8);
+            if (process.ExitCode == 0)
+                _updateLog.Info("PvP auto-merge: completed. " + tail);
+            else
+                _updateLog.Warn($"PvP auto-merge: exit code {process.ExitCode}. {tail}");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _updateLog.Warn("PvP auto-merge error: " + ex.Message);
+        }
+    }
+
+    private static ProcessStartInfo CreatePvpSyncStartInfo(string script, string repoRoot)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+            WorkingDirectory = repoRoot,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-ExecutionPolicy");
+        psi.ArgumentList.Add("Bypass");
+        psi.ArgumentList.Add("-File");
+        psi.ArgumentList.Add(script);
+        psi.ArgumentList.Add("-NoTests");
+        return psi;
+    }
+
+    private static string TailLines(string text, int count)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+        var lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        var start = Math.Max(0, lines.Length - count);
+        var tail = string.Join(" | ", lines.Skip(start));
+        return tail.Length > 1000 ? tail[^1000..] : tail;
     }
 
     private async Task FetchCatalogAndInspectAsync(long opId, bool recoverUnconfirmedCore, CancellationToken cancellationToken)

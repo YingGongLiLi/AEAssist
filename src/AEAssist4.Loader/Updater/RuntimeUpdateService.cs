@@ -766,7 +766,7 @@ internal sealed class RuntimeUpdateService : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var layout = ResolveLayout();
         _updateLog.Info("Version selection is disabled; loading the installed content.");
-        await RunPvpAutoMergeAsync(cancellationToken).ConfigureAwait(false);
+        await RunPvpAutoMergeAsync(layout, cancellationToken).ConfigureAwait(false);
         if (_disposed || Volatile.Read(ref _activeOperationId) != opId)
             return;
         cancellationToken.ThrowIfCancellationRequested();
@@ -781,15 +781,13 @@ internal sealed class RuntimeUpdateService : IDisposable
     // 本地模式加载 Core 前先跑一次 PvP 分支的 git 自动合并与增量构建：
     // 仅当 loader 位于本仓库 Output/Release（或 Debug）下且同步脚本存在时生效，
     // 单测与常规安装路径下脚本不存在，直接跳过。
-    private async Task RunPvpAutoMergeAsync(CancellationToken cancellationToken)
+    private async Task RunPvpAutoMergeAsync(RuntimeLayoutSnapshot layout, CancellationToken cancellationToken)
     {
         try
         {
-            var loaderDir = Path.GetDirectoryName(typeof(RuntimeUpdateService).Assembly.Location);
-            if (string.IsNullOrEmpty(loaderDir))
-                return;
-
-            var repoRoot = Path.GetFullPath(Path.Combine(loaderDir, "..", "..", ".."));
+            // Dalamud 以流式方式加载插件时 Assembly.Location 为空，改为从运行时根反推仓库根：
+            // Output/Release/AEAssist4 -> 上三级即仓库目录；常规安装路径下脚本不存在，自动跳过。
+            var repoRoot = Path.GetFullPath(Path.Combine(layout.RuntimeRoot, "..", "..", ".."));
             var script = Path.Combine(repoRoot, ".workbuddy", "scripts", "pvp-sync.ps1");
             if (!File.Exists(script))
                 return;

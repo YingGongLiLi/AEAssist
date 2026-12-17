@@ -1168,6 +1168,7 @@ public sealed class AcrCommonTests
     [InlineData("DragoonAI")]
     [InlineData("NinjaAI")]
     [InlineData("SamuraiAI")]
+    [InlineData("SamuraiPvpAI")]
     [InlineData("ReaperAI")]
     [InlineData("ViperAI")]
     public void AllProductionAcrsHaveSymmetricLocKeysChangelogAndDebugPanel(string folder)

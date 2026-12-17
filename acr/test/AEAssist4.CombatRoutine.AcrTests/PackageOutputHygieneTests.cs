@@ -34,6 +34,7 @@ public sealed class PackageOutputHygieneTests
     [InlineData("DragoonAI")]
     [InlineData("NinjaAI")]
     [InlineData("SamuraiAI")]
+    [InlineData("SamuraiPvpAI")]
     [InlineData("ReaperAI")]
     [InlineData("ViperAI")]
     public void BuiltPackageDirectoryContainsOnlySelfContainedArtifactsAndNoForbiddenHostFiles(string folder)

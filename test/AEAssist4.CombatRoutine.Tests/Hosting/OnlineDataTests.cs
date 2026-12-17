@@ -135,6 +135,19 @@ public sealed class OnlineDataTests
     }
 
     [Fact]
+    public void BuiltinPvpStatusCoversMitigationImmunityAndInvincibility()
+    {
+        var ids = OnlineDataCenter.BuiltinPvpStatus;
+
+        Assert.NotEmpty(ids);
+        Assert.DoesNotContain(0u, ids);
+        Assert.Contains(1240u, ids); // Chiten
+        Assert.Contains(1978u, ids); // Rampart
+        Assert.Contains(3248u, ids); // Resilience / Purify
+        Assert.Contains(1302u, ids); // Hallowed Ground
+    }
+
+    [Fact]
     public void AsciiByteSpanVfxClassificationMatchesCaseInsensitivelyWithZeroHeapAllocation()
     {
         var multiHit = OnlineDataCenter.CompileVfxPrefixes(["vfx/lockon/eff/com_share4a1"]);

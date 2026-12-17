@@ -48,6 +48,7 @@
     <ProjectReference Include="..\..\src\AEAssist.ACR.DragoonAI\AEAssist.ACR.DragoonAI.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\AEAssist.ACR.NinjaAI\AEAssist.ACR.NinjaAI.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\AEAssist.ACR.SamuraiAI\AEAssist.ACR.SamuraiAI.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\AEAssist.ACR.SamuraiPvpAI\AEAssist.ACR.SamuraiPvpAI.csproj" />
     <ProjectReference Include="..\..\src\AEAssist.ACR.ReaperAI\AEAssist.ACR.ReaperAI.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\AEAssist.ACR.ViperAI\AEAssist.ACR.ViperAI.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\..\src\AEAssist4.Jobs\AEAssist4.Jobs.csproj" />

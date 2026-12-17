@@ -1,0 +1,2407 @@
+using System.Numerics;
+using AEAssist.ACR.SamuraiPvpAI;
+using AEAssist4.ACR.Common;
+using AEAssist4.CombatRoutine.Contracts;
+using Xunit;
+using static AEAssist.ACR.SamuraiPvpAI.SamuraiPvpActions;
+
+namespace AEAssist4.CombatRoutine.Tests;
+
+/// <summary>验证武士 PvP 执行策略：连击/回天/明镜止水 GCD 选择、自动斩铁剑筛选/阈值/暂停/防误触，以及包声明完整性。</summary>
+public sealed class SamuraiPvpPolicyTests
+{
+    private const ulong PlayerId = 1;
+    private const ulong EnemyA = 10;
+    private const ulong EnemyB = 20;
+    private const ulong EnemyC = 30;
+    private const ulong OtherPlayerId = 99;
+    private const uint OverallMitigationStatusId = 3003;
+    private const uint BraveryStatusId = 4479;
+    private const uint WardStatusId = 3039;
+    private const uint ImmuneStatusId = 4410;
+    private const uint TransferStatusId = 4352;
+
+    [Fact]
+    public void GcdSelectsYukikazeComboAndFollowsComboStage()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        var stage0 = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions: [State(Yukikaze, YukikazeId)]);
+        var result0 = policy.Gcd(stage0, new ResolverContext(1, default), out var rule0);
+        Assert.Equal(ResolverOutcome.Execute, result0.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, rule0);
+        Assert.Equal(Yukikaze.Key, result0.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result0.Intent.Target);
+
+        var stage1 = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions: [State(Gekko, GekkoId)],
+            combo: new ComboSnapshot(YukikazeId, 10_000));
+        var result1 = policy.Gcd(stage1, new ResolverContext(1, default), out var rule1);
+        Assert.Equal(ResolverOutcome.Execute, result1.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, rule1);
+        Assert.Equal(Gekko.Key, result1.Intent.ActionKey);
+
+        var stage2 = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions: [State(Kasha, KashaId)],
+            combo: new ComboSnapshot(GekkoId, 10_000));
+        var result2 = policy.Gcd(stage2, new ResolverContext(1, default), out var rule2);
+        Assert.Equal(ResolverOutcome.Execute, result2.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, rule2);
+        Assert.Equal(Kasha.Key, result2.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GcdUsesEchoSelfAreaVariantWhenEchoIsActive()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            statuses: [SelfStatus(EchoStatusId)],
+            actions: [State(Hyosetsu, HyosetsuId)],
+            combo: new ComboSnapshot(0, 0));
+
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleEcho, ruleId);
+        Assert.Equal(Hyosetsu.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.Self, result.Intent.Target);
+    }
+
+    [Fact]
+    public void GcdSkipsAoeWhenNearbySamuraiHasChiten()
+    {
+        // 6 米内有处于地天（1240）的敌方武士：回天三式与奥义斩浪都停手，改用单体雪风连击。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(5, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            statuses: [SelfStatus(EchoStatusId), EnemyStatus(EnemyB, ChitenStatusId)],
+            actions:
+            [
+                State(Hyosetsu, HyosetsuId),
+                State(OgiNamikiri, OgiNamikiriId),
+                State(Yukikaze, YukikazeId),
+            ],
+            combo: new ComboSnapshot(0, 0));
+
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, ruleId);
+        Assert.Equal(Yukikaze.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Fact]
+    public void LeapingLbSkippedWhenChitenSamuraiInsideSplashCircle()
+    {
+        // 主目标旁的敌方武士处于地天：斩铁剑 5 米溅射会打到他，这一刀不打。
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA), EnemyStatus(EnemyB, ChitenStatusId)],
+            actions: [State(Leaping, LeapingId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out _);
+        Assert.Equal(ResolverOutcome.NoDecision, result.Outcome);
+    }
+
+    [Fact]
+    public void GcdUsesTendoFinisherWhenProcIsActive()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)]);
+
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleKaeshi, ruleId);
+        Assert.Equal(MeikyoFinisher.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Fact]
+    public void GcdSkipsTendoFinisherWhileMoving()
+    {
+        var policy = new SamuraiPvpPolicy();
+        // 天道雪月花是读条技：移动中即使 proc 激活、技能就绪也不提交，避免被 Movement 反复取消。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)],
+            isMoving: true);
+
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.NoDecision, result.Outcome);
+        Assert.Null(ruleId);
+
+        // 站定同一帧应正常打出终结技（与 GcdUsesTendoFinisherWhenProcIsActive 对齐）。
+        var still = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)]);
+        Assert.Equal(
+            MeikyoFinisher.Key,
+            policy.Gcd(still, new ResolverContext(1, default), out _).Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GcdBacksOffAfterInterruptedTendoFinisherCast()
+    {
+        // 天道雪月花读条被移动/受控打断后，proc 仍在但进入 1.2 秒退避，不再同帧换目标重读。
+        var policy = new SamuraiPvpPolicy();
+        var casting = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)],
+            sampledAtMs: 1_000) with
+        {
+            Player = BuildFrame(
+                enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+                sampledAtMs: 1_000).Player with
+            {
+                IsCasting = true,
+                CastActionId = MeikyoFinisherId,
+                CastRemainingMs = 800,
+            },
+        };
+        policy.Gcd(casting, new ResolverContext(1, default), out _);
+
+        // 读条消失（被打断）且 proc 未消耗：本帧立即进入退避。
+        var interrupted = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)],
+            sampledAtMs: 1_400);
+        var during = policy.Gcd(interrupted, new ResolverContext(1, default), out var duringRule);
+        Assert.Equal(ResolverOutcome.NoDecision, during.Outcome);
+        Assert.Null(duringRule);
+
+        var later = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)],
+            sampledAtMs: 2_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(later, new ResolverContext(1, default), out _).Outcome);
+
+        // 退避结束（1_400 + 1_200 = 2_600ms）后恢复读条。
+        var recovered = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)],
+            sampledAtMs: 2_700);
+        var result = policy.Gcd(recovered, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleKaeshi, ruleId);
+        Assert.Equal(MeikyoFinisher.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GcdDoesNotBackOffWhenTendoFinisherCastCompletes()
+    {
+        // 读条正常完成（proc 被消耗）不触发退避，后续连击正常评估。
+        var policy = new SamuraiPvpPolicy();
+        var castPlayer = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            sampledAtMs: 1_000).Player with
+        {
+            IsCasting = true,
+            CastActionId = MeikyoFinisherId,
+            CastRemainingMs = 800,
+        };
+        var casting = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)],
+            sampledAtMs: 1_000) with { Player = castPlayer };
+        policy.Gcd(casting, new ResolverContext(1, default), out _);
+
+        var completed = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            actions: [State(Yukikaze, YukikazeId)],
+            sampledAtMs: 1_400);
+        var result = policy.Gcd(completed, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, ruleId);
+        Assert.Equal(Yukikaze.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GcdBacksOffAfterInterruptedOgiCast()
+    {
+        // 奥义斩浪读条被打断后同样退避：29530 仍可读条时 1.2 秒内不再重读。
+        var policy = new SamuraiPvpPolicy();
+        var castPlayer = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(7, 0, 0))],
+            sampledAtMs: 1_000).Player with
+        {
+            IsCasting = true,
+            CastActionId = OgiNamikiriId,
+            CastRemainingMs = 1_000,
+        };
+        var casting = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(7, 0, 0))],
+            actions: [State(OgiNamikiri, OgiNamikiriId)],
+            sampledAtMs: 1_000) with { Player = castPlayer };
+        Assert.Equal(
+            ResolverOutcome.Execute,
+            policy.Gcd(casting, new ResolverContext(1, default), out _).Outcome);
+
+        var interrupted = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(7, 0, 0))],
+            actions: [State(OgiNamikiri, OgiNamikiriId)],
+            sampledAtMs: 1_300);
+        var during = policy.Gcd(interrupted, new ResolverContext(1, default), out var duringRule);
+        Assert.Equal(ResolverOutcome.NoDecision, during.Outcome);
+        Assert.Null(duringRule);
+
+        var later = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(7, 0, 0))],
+            actions: [State(OgiNamikiri, OgiNamikiriId)],
+            sampledAtMs: 1_800);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(later, new ResolverContext(1, default), out _).Outcome);
+
+        var recovered = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(7, 0, 0))],
+            actions: [State(OgiNamikiri, OgiNamikiriId)],
+            sampledAtMs: 2_600);
+        var result = policy.Gcd(recovered, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleOgi, ruleId);
+        Assert.Equal(OgiNamikiri.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GcdPrefersOgiNamikiriWithinEightYalms()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(7, 0, 0))],
+            actions: [State(OgiNamikiri, OgiNamikiriId)]);
+
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleOgi, ruleId);
+        Assert.Equal(OgiNamikiri.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void LeapingLbSelectsMarkedTargetWithHighestSplashKillCount()
+    {
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+                EnemyPlayer(EnemyC, new Vector3(15, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA), Mark(EnemyB), Mark(EnemyC)],
+            actions: [State(Leaping, LeapingId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+        Assert.Equal(Leaping.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Fact]
+    public void LeapingLbPreemptsGcdComboWhenReady()
+    {
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions:
+            [
+                State(Leaping, LeapingId),
+                State(Yukikaze, YukikazeId),
+            ],
+            window: IdleWindow());
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+        Assert.Equal(Leaping.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionKind.Ogcd, result.Intent.Kind);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+        Assert.True(result.Intent.AllowIdleOgcd);
+    }
+
+    [Fact]
+    public void LeapingLbSkipsGcdQueueWindowAndDoesNotBlockNextOgcdWindow()
+    {
+        // GCD 末段排队窗口（oGCD 插槽已关闭）里 Gcd 通道不能抢挂斩铁剑，
+        // 否则会被宿主 WindowUnavailable 拒绝并误上安全锁，导致接下来早期窗口也不斩。
+        var lateWindow = new ExecutionWindow(
+            GcdCycle: 1,
+            GcdDurationMs: 2_400,
+            GcdRemainingMs: 489,
+            GcdQueueOpenMs: 500,
+            AnimationLockRemainingMs: 0,
+            EstimatedLatencyMs: 0,
+            SafetyMarginMs: 0,
+            WeaveLockBudgetMs: 600,
+            WeavesThatFit: 0,
+            AllowedWeaves: 0,
+            ConfirmedWeaveCount: 0,
+            SubmittedWeaveReservations: 0,
+            SubmittedReservations: 0,
+            RemainingWeaveCapacity: 0,
+            CanSubmitGcd: true,
+            OgcdQueueOpen: false,
+            CanSubmitOgcd: false,
+            SecondHalfOpen: true,
+            ClosedForCycle: false);
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            window: lateWindow);
+
+        var policy = new SamuraiPvpPolicy();
+        var gcdResult = policy.Gcd(frame, new ResolverContext(1, default), out var gcdRule);
+        Assert.Equal(ResolverOutcome.NoDecision, gcdResult.Outcome);
+        Assert.NotEqual(SamuraiPvpOgcdRules.RuleLeapingLb, gcdRule);
+
+        // 随后的早期 oGCD 窗口里应立刻可用（未被误上锁）。
+        var earlyWindow = new ExecutionWindow(
+            GcdCycle: 1,
+            GcdDurationMs: 2_400,
+            GcdRemainingMs: 1_500,
+            GcdQueueOpenMs: 500,
+            AnimationLockRemainingMs: 0,
+            EstimatedLatencyMs: 0,
+            SafetyMarginMs: 0,
+            WeaveLockBudgetMs: 600,
+            WeavesThatFit: 2,
+            AllowedWeaves: 2,
+            ConfirmedWeaveCount: 0,
+            SubmittedWeaveReservations: 0,
+            SubmittedReservations: 0,
+            RemainingWeaveCapacity: 2,
+            CanSubmitGcd: false,
+            OgcdQueueOpen: true,
+            CanSubmitOgcd: true,
+            SecondHalfOpen: false,
+            ClosedForCycle: false);
+        var earlyFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            sampledAtMs: 1_200,
+            window: earlyWindow);
+        var ogcdResult = policy.Ogcd(earlyFrame, new ResolverContext(1, default), out var ogcdRule);
+        Assert.Equal(ResolverOutcome.Execute, ogcdResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ogcdRule);
+        Assert.Equal(Leaping.Key, ogcdResult.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void LeapingLbPreemptsPurifyAndOtherOgcdRules()
+    {
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses:
+            [
+                Mark(EnemyA),
+                // 止步（1345）可被净化解除但不封锁行动：斩铁剑仍可释放并优先于净化。
+                new StatusSnapshot(PlayerId, BindStatusId, OtherPlayerId, 1_500, 1),
+            ],
+            actions:
+            [
+                State(Leaping, LeapingId),
+                State(Purify, PurifyId),
+            ]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+        Assert.Equal(Leaping.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void StunnedPlayerPurifiesBeforeLeapingBecauseActionsAreLocked()
+    {
+        // 眩晕（1343）封锁一切行动（含斩铁剑）：宽松就绪判定会误报斩铁剑可用，
+        // 此时应由净化先解控，而不是提交一个必被原生拒绝的斩铁剑。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses:
+            [
+                Mark(EnemyA),
+                new StatusSnapshot(PlayerId, StunStatusId, OtherPlayerId, 1_500, 1),
+            ],
+            actions:
+            [
+                State(Leaping, LeapingId, isUsable: false, isOffCooldown: true),
+                State(Purify, PurifyId),
+            ]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RulePurify, ruleId);
+        Assert.Equal(Purify.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void LeapingLbRequiresOwnMarkAndRespectsKillCountThreshold()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var otherMarkFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses:
+            [
+                new StatusSnapshot(EnemyA, MarkStatusId, OtherPlayerId, 5_000, 1),
+            ],
+            actions: [State(Leaping, LeapingId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(otherMarkFrame, new ResolverContext(1, default), out _).Outcome);
+
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA), Mark(EnemyB)],
+            actions: [State(Leaping, LeapingId)]);
+        var settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingKillCount] = SettingValue.FromInt64(3),
+        };
+        var blocked = policy.Ogcd(frame, new ResolverContext(1, default, settings), out _);
+        Assert.Equal(ResolverOutcome.NoDecision, blocked.Outcome);
+    }
+
+    [Fact]
+    public void ChitenHoldStopsGcdComboWhenLeapingReadyButKillCountUnmet()
+    {
+        // 地天反击姿态 + 我方崩破 + 斩铁剑就绪但击杀数不够：Gcd 通道应停手蓄势而非打雪风连击。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions:
+            [
+                State(Leaping, LeapingId),
+                State(Yukikaze, YukikazeId),
+            ]);
+        var settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingKillCount] = SettingValue.FromInt64(3),
+        };
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Gcd(frame, new ResolverContext(1, default, settings), out var ruleId);
+
+        Assert.Equal(ResolverOutcome.StopLane, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleChitenHold, ruleId);
+        Assert.True(policy.IsChitenHoldActive);
+    }
+
+    [Fact]
+    public void ChitenHoldSuppressesOutputOgcdsButKeepsLeapingAndSelfSave()
+    {
+        // 蓄势窗口内 oGCD 只保留斩铁剑与保命链：早天/眩晕即使就绪也不能占动画锁。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions:
+            [
+                State(Leaping, LeapingId),
+                State(Soten, SotenId),
+                State(Stun, StunId),
+                State(Purify, PurifyId),
+            ]);
+        var highThreshold = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingKillCount] = SettingValue.FromInt64(5),
+        };
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default, highThreshold), out var ruleId);
+
+        // 斩铁剑达不到 5 杀、身上无异常无需净化，输出型能力技又被蓄势链排除 → 整帧 NoDecision。
+        Assert.Equal(ResolverOutcome.NoDecision, result.Outcome);
+        Assert.Null(ruleId);
+
+        // 击杀阈值降到 1（满血 60k、崩破可斩）时，蓄势链第一条仍是斩铁剑，立即释放。
+        var leapingReadyFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId), State(Soten, SotenId)]);
+        var leapingReady = policy.Ogcd(
+            leapingReadyFrame, new ResolverContext(1, default), out var leapingRule);
+        Assert.Equal(ResolverOutcome.Execute, leapingReady.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, leapingRule);
+        Assert.Equal(Leaping.Key, leapingReady.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void ChitenHoldReleasesAfterTimeoutAndResetsOnNextWindow()
+    {
+        var settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingKillCount] = SettingValue.FromInt64(3),
+        };
+        var policy = new SamuraiPvpPolicy();
+        var holdFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId), State(Yukikaze, YukikazeId)],
+            sampledAtMs: 1_000);
+        Assert.Equal(
+            ResolverOutcome.StopLane,
+            policy.Gcd(holdFrame, new ResolverContext(1, default, settings), out _).Outcome);
+
+        var afterTimeout = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId), State(Yukikaze, YukikazeId)],
+            sampledAtMs: 2_600);
+        Assert.Equal(
+            ResolverOutcome.Execute,
+            policy.Gcd(afterTimeout, new ResolverContext(1, default, settings), out _).Outcome);
+        Assert.False(policy.IsChitenHoldActive);
+    }
+
+    [Fact]
+    public void ChitenHoldDisabledOrMissingPrerequisiteFallsBackToCombo()
+    {
+        var actions = new[] { State(Leaping, LeapingId), State(Yukikaze, YukikazeId) };
+
+        // 开关关闭：地天+崩破齐备也不蓄势，照常打连击。
+        var disabledSettings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.AutoChitenLeapingHold] = SettingValue.FromBool(false),
+        };
+        var disabledFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions: actions);
+        var disabled = new SamuraiPvpPolicy().Gcd(
+            disabledFrame, new ResolverContext(1, default, disabledSettings), out _);
+        Assert.Equal(ResolverOutcome.Execute, disabled.Outcome);
+        Assert.Equal(Yukikaze.Key, disabled.Intent.ActionKey);
+
+        // 无地天 buff：只有崩破时不蓄势。
+        var noChitenFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions: actions);
+        var noChiten = new SamuraiPvpPolicy().Gcd(
+            noChitenFrame, new ResolverContext(1, default), out _);
+        Assert.Equal(ResolverOutcome.Execute, noChiten.Outcome);
+        Assert.Equal(Yukikaze.Key, noChiten.Intent.ActionKey);
+
+        // 无崩破：地天中但没有人带我方崩破，也不蓄势。
+        var noMarkFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId)],
+            actions: actions);
+        var noMark = new SamuraiPvpPolicy().Gcd(
+            noMarkFrame, new ResolverContext(1, default), out _);
+        Assert.Equal(ResolverOutcome.Execute, noMark.Outcome);
+        Assert.Equal(Yukikaze.Key, noMark.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void ChitenHoldStillFiresSmiteFinisher()
+    {
+        // 蓄势停手期间 10 米内出现 ≤25% 生命的残血敌人：猛击必须能补刀，不能被蓄势链排除
+        // （实机日志：9% 敌人 1.5 米内，猛击快照全就绪却 rule=none，正是被 HoldRules 挡掉）。
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(7, 0, 0), hp: 5_000),
+            ],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions:
+            [
+                State(Leaping, LeapingId),
+                State(Smite, SmiteId),
+                State(RoleActionContainer, SmiteId),
+            ]);
+        var settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingKillCount] = SettingValue.FromInt64(3),
+        };
+        var policy = new SamuraiPvpPolicy();
+
+        // 地天 + 崩破 + 斩铁剑就绪但未达 3 杀：GCD 通道确实处于蓄势停手。
+        var gcd = policy.Gcd(frame, new ResolverContext(1, default, settings), out var gcdRule);
+        Assert.Equal(ResolverOutcome.StopLane, gcd.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleChitenHold, gcdRule);
+
+        var result = policy.Ogcd(frame, new ResolverContext(1, default, settings), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSmite, ruleId);
+        Assert.Equal(RoleActionContainer.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyB), result.Intent.Target);
+    }
+
+    [Fact]
+    public void ChitenHoldRevokedAndGcdYieldsToEverySelfSaveSkill()
+    {
+        // 地天蓄势窗口可撤销：自保链任一技能（自愈/防御/净化/圣灵药/斩后自保链）要出手时，
+        // 撤销蓄势并让出本帧 GCD，由 oGCD 通道先把自保技能交出去，而不是让蓄势停手或连击把保命压在后面。
+        var settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingKillCount] = SettingValue.FromInt64(3),
+        };
+        var chitenAndMark = new StatusSnapshot[] { SelfStatus(ChitenStatusId), Mark(EnemyA) };
+
+        AssertSelfSaveYields(
+            BuildFrame(
+                enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+                statuses: chitenAndMark,
+                actions: [State(Leaping, LeapingId), State(Yukikaze, YukikazeId), State(SelfHeal, SelfHealId)],
+                selfHp: 60_000),
+            settings,
+            SamuraiPvpOgcdRules.RuleSelfHeal,
+            SelfHeal.Key);
+
+        AssertSelfSaveYields(
+            BuildFrame(
+                enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+                statuses: chitenAndMark,
+                actions: [State(Leaping, LeapingId), State(Yukikaze, YukikazeId), State(Guard, GuardId)],
+                selfHp: 40_000),
+            settings,
+            SamuraiPvpOgcdRules.RuleGuard,
+            Guard.Key);
+
+        AssertSelfSaveYields(
+            BuildFrame(
+                enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+                statuses:
+                [
+                    SelfStatus(ChitenStatusId),
+                    Mark(EnemyA),
+                    new StatusSnapshot(PlayerId, StunStatusId, OtherPlayerId, 1_500, 1),
+                ],
+                actions: [State(Leaping, LeapingId), State(Yukikaze, YukikazeId), State(Purify, PurifyId)]),
+            settings,
+            SamuraiPvpOgcdRules.RulePurify,
+            Purify.Key);
+
+        AssertSelfSaveYields(
+            BuildFrame(
+                enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+                statuses: chitenAndMark,
+                actions: [State(Leaping, LeapingId), State(Yukikaze, YukikazeId), State(HiElixir, HiElixirId)],
+                selfHp: 30_000,
+                selfMp: 1_000),
+            settings,
+            SamuraiPvpOgcdRules.RuleHiElixir,
+            HiElixir.Key);
+
+        AssertSelfSaveYields(
+            BuildFrame(
+                enemies:
+                [
+                    EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                    EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+                ],
+                statuses: chitenAndMark,
+                actions: [State(Leaping, LeapingId), State(Yukikaze, YukikazeId), State(Guard, GuardId)],
+                sampledAtMs: 6_000,
+                history: History((Leaping, 5_000))),
+            settings,
+            SamuraiPvpOgcdRules.RuleSelfSave,
+            Guard.Key);
+    }
+
+    [Fact]
+    public void GcdYieldsToSelfHealEvenWithoutChitenHold()
+    {
+        // 非蓄势状态下的普通连击同样要给自愈让路：自愈要出手时本帧不出 GCD。
+        var policy = new SamuraiPvpPolicy();
+        var lowHp = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions:
+            [
+                State(Yukikaze, YukikazeId),
+                State(SelfHeal, SelfHealId),
+            ],
+            selfHp: 60_000,
+            window: IdleWindow());
+        var gcd = policy.Gcd(lowHp, new ResolverContext(1, default), out var gcdRule);
+        Assert.Equal(ResolverOutcome.StopLane, gcd.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleSelfSaveYield, gcdRule);
+        Assert.False(policy.IsChitenHoldActive);
+
+        var ogcd = policy.Ogcd(lowHp, new ResolverContext(1, default), out var ogcdRule);
+        Assert.Equal(ResolverOutcome.Execute, ogcd.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfHeal, ogcdRule);
+        Assert.Equal(SelfHeal.Key, ogcd.Intent.ActionKey);
+
+        // 血量 80%、无骤降：自愈不满足条件，GCD 照常打连击。
+        var healthy = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions:
+            [
+                State(Yukikaze, YukikazeId),
+                State(SelfHeal, SelfHealId),
+            ],
+            selfHp: 80_000,
+            window: IdleWindow());
+        var normal = policy.Gcd(healthy, new ResolverContext(1, default), out var normalRule);
+        Assert.Equal(ResolverOutcome.Execute, normal.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, normalRule);
+        Assert.Equal(Yukikaze.Key, normal.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GcdSkipsQueueSlackBeforeNativeQueueOpens()
+    {
+        // 宿主排队窗是 GCD 剩余 ≤500ms，原生队列要到剩余 ≤450ms 才接纳：451–500ms 段 IsUsable=false
+        // 而宽松口径（已过冷却）仍报就绪，若继续产出 GCD 意图就会每帧被宿主 ActionUnavailable 拒绝。
+        var policy = new SamuraiPvpPolicy();
+        var slack = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions: [State(Yukikaze, YukikazeId, isUsable: false, isOffCooldown: true)],
+            window: QueueWindow(480));
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(slack, new ResolverContext(1, default), out _).Outcome);
+
+        var open = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions: [State(Yukikaze, YukikazeId, isUsable: true, isOffCooldown: true)],
+            window: QueueWindow(440));
+        var ready = policy.Gcd(open, new ResolverContext(1, default), out var rule);
+        Assert.Equal(ResolverOutcome.Execute, ready.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, rule);
+    }
+
+    [Fact]
+    public void StunnedPlayerYieldsToPurifyInsteadOfSubmittingBlockedGcd()
+    {
+        // 被眩晕（1343）时原生动作全部不可用（ready=False），但宽松判定仍因已过冷却报就绪；
+        // GCD 通道不得再提交天道雪月花，而是让路给净化，由 oGCD 通道在空闲窗口解控。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses:
+            [
+                SelfStatus(TendoProcStatusId),
+                new StatusSnapshot(PlayerId, StunStatusId, OtherPlayerId, 1_800, 1),
+            ],
+            actions:
+            [
+                State(MeikyoFinisher, MeikyoFinisherId, isUsable: false, isOffCooldown: true),
+                State(Purify, PurifyId),
+                State(Yukikaze, YukikazeId, isUsable: false, isOffCooldown: true),
+            ],
+            window: IdleWindow());
+        var policy = new SamuraiPvpPolicy();
+        var context = new ResolverContext(1, default);
+        var gcd = policy.Gcd(frame, context, out var gcdRule);
+        Assert.Equal(ResolverOutcome.StopLane, gcd.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleSelfSaveYield, gcdRule);
+
+        var ogcd = policy.Ogcd(frame, context, out var ogcdRule);
+        Assert.Equal(ResolverOutcome.Execute, ogcd.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RulePurify, ogcdRule);
+        Assert.Equal(Purify.Key, ogcd.Intent.ActionKey);
+        Assert.True(ogcd.Intent.AllowIdleOgcd);
+    }
+
+    [Fact]
+    public void StunnedPlayerDoesNotSubmitLooseReadyGcdWithoutSelfSave()
+    {
+        // 没有可交的自保技能时，被控期间宁可不决策，也不能凭宽松判定反复提交被拒的技能。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses:
+            [
+                SelfStatus(TendoProcStatusId),
+                new StatusSnapshot(PlayerId, StunStatusId, OtherPlayerId, 1_800, 1),
+            ],
+            actions:
+            [
+                State(MeikyoFinisher, MeikyoFinisherId, isUsable: false, isOffCooldown: true),
+                State(Yukikaze, YukikazeId, isUsable: false, isOffCooldown: true),
+            ],
+            window: IdleWindow());
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(frame, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void LeapingLbStopsWhenPausedByHotkeyOrSetting()
+    {
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA), Mark(EnemyB)],
+            actions: [State(Leaping, LeapingId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        policy.ToggleLeapingLbPause();
+        Assert.True(policy.IsLeapingLbPaused);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(frame, new ResolverContext(1, default), out _).Outcome);
+
+        policy.ToggleLeapingLbPause();
+        var pausedSettings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingPause] = SettingValue.FromBool(true),
+        };
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(frame, new ResolverContext(1, default, pausedSettings), out _).Outcome);
+    }
+
+    [Fact]
+    public void LeapingLbSafetyStopPreventsRepeatWithinLockoutWindow()
+    {
+        var first = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            sampledAtMs: 1_000);
+        var close = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            sampledAtMs: 2_000);
+        var later = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            sampledAtMs: 3_000);
+
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(
+            ResolverOutcome.Execute,
+            policy.Ogcd(first, new ResolverContext(1, default), out _).Outcome);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(close, new ResolverContext(1, default), out _).Outcome);
+        Assert.Equal(
+            ResolverOutcome.Execute,
+            policy.Ogcd(later, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void EnemyPlayerTargetIsAdmittedByHostOnlyWhenCatalogDeclaresFriendly()
+    {
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(3, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(4, 0, 0)),
+            ],
+            currentTargetId: EnemyA);
+        var focusedTarget = AEAssist4.Framework.MemApi.ResolvedActionTarget.ForObjectId(EnemyB);
+
+        Assert.Equal(ActionTargetCompatibility.Friendly, Leaping.TargetCompatibility);
+        Assert.Equal(TargetAdmission.Admitted, HostileTargetAdmission.Check(State(Leaping, LeapingId), frame, focusedTarget));
+
+        // 帧契约里敌方玩家归为 Friendly 且 IsHostile=false：若误声明 Hostile，宿主会以 NotHostile 拒绝非当前选中的敌人。
+        var hostileDeclared = State(Leaping with { TargetCompatibility = ActionTargetCompatibility.Hostile }, LeapingId);
+        Assert.Equal(TargetAdmission.NotHostile, HostileTargetAdmission.Check(hostileDeclared, frame, focusedTarget));
+    }
+
+    [Fact]
+    public void LeapingLbFiresOnNonCurrentMarkedEnemyWhenCurrentTargetDoesNotAnswerReadiness()
+    {
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(12, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(4, 0, 0)),
+            ],
+            statuses: [Mark(EnemyB)],
+            actions: [State(Leaping, LeapingId, isUsable: false, isOffCooldown: true, isResourceSufficient: true)],
+            currentTargetId: EnemyA);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyB), result.Intent.Target);
+    }
+
+    [Fact]
+    public void LeapingLbRequiresMarkRemainingForLandingTime()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 崩破只剩 1 秒：不够斩铁剑飞到并落地（约 1.9s 门槛），不斩。
+        var shortMark = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [new StatusSnapshot(EnemyA, MarkStatusId, PlayerId, 1_000, 1)],
+            actions: [State(Leaping, LeapingId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(shortMark, new ResolverContext(1, default), out _).Outcome);
+
+        // 崩破剩余 3.5 秒（龄 0.5 秒）：足够落地且已过 0.4 秒最小龄，正常斩。
+        var longMark = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [new StatusSnapshot(EnemyA, MarkStatusId, PlayerId, 3_500, 1)],
+            actions: [State(Leaping, LeapingId)]);
+        var result = policy.Ogcd(longMark, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+    }
+
+    [Fact]
+    public void LeapingLbSkipsFreshMarkUnderMinAge()
+    {
+        // 崩破挂上才 0.2 秒（剩余 3.8 秒 > 3.6 秒）：服务端可能还没认，先不交刀。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [new StatusSnapshot(EnemyA, MarkStatusId, PlayerId, 3_800, 1)],
+            actions: [State(Leaping, LeapingId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(frame, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void LeapingLbCountsFinisherPotentialKillOnShieldedTarget()
+    {
+        // 厚盾目标：斩铁剑只打掉 6000（剩 4000 血），猛击就绪时判为可补刀人头；
+        // 猛击不可用时不计人头，不交刀。
+        var withoutSmite = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0), hp: 10_000, shieldPercent: 90)],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)]);
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(withoutSmite, new ResolverContext(1, default), out _).Outcome);
+
+        var withSmite = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0), hp: 10_000, shieldPercent: 90)],
+            statuses: [Mark(EnemyA)],
+            actions:
+            [
+                State(Leaping, LeapingId),
+                State(Smite, SmiteId),
+            ]);
+        var result = policy.Ogcd(withSmite, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+        Assert.Equal(Leaping.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void LeapingLbSkipsTargetWhoseMitigationPreventsKill()
+    {
+        // 满血 + 勇气（减伤 25%）：斩铁剑预计伤害 45000 < 60000，不应释放。
+        var reducedFullHp = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA), EnemyStatus(EnemyA, BraveryStatusId)],
+            actions: [State(Leaping, LeapingId)]);
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(reducedFullHp, new ResolverContext(1, default), out _).Outcome);
+
+        // 同一减伤下目标只有 66% 体力：45000 >= 40000，可以斩杀。
+        var reducedLowHp = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0), hp: 40_000)],
+            statuses: [Mark(EnemyA), EnemyStatus(EnemyA, BraveryStatusId)],
+            actions: [State(Leaping, LeapingId)]);
+        var result = policy.Ogcd(reducedLowHp, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Theory]
+    [InlineData(WardStatusId)]
+    [InlineData(ImmuneStatusId)]
+    [InlineData(TransferStatusId)]
+    public void LeapingLbNeverTargetsBlockedEnemies(uint blockingStatusId)
+    {
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0), hp: 6_000)],
+            statuses: [Mark(EnemyA), EnemyStatus(EnemyA, blockingStatusId)],
+            actions: [State(Leaping, LeapingId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out _);
+        Assert.Equal(ResolverOutcome.NoDecision, result.Outcome);
+    }
+
+    [Fact]
+    public void LeapingLbSplashKillCountExcludesMitigatedOrBlockedEnemies()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var twoKillsRequired = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingKillCount] = SettingValue.FromInt64(2),
+        };
+
+        // 副目标带免死：不计入可杀数，2 杀阈值不满足。
+        var wardedSplash = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA), Mark(EnemyB), EnemyStatus(EnemyB, WardStatusId)],
+            actions: [State(Leaping, LeapingId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(wardedSplash, new ResolverContext(1, default, twoKillsRequired), out _).Outcome);
+
+        // 副目标满血且带减伤：估算打不死，同样不计入。
+        var mitigatedSplash = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA), Mark(EnemyB), EnemyStatus(EnemyB, OverallMitigationStatusId)],
+            actions: [State(Leaping, LeapingId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(mitigatedSplash, new ResolverContext(1, default, twoKillsRequired), out _).Outcome);
+
+        // 副目标只有 50% 体力且带减伤：估算伤害 49200 >= 30000，计入后达到 2 杀阈值。
+        var killableSplash = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0), hp: 30_000),
+            ],
+            statuses: [Mark(EnemyA), Mark(EnemyB), EnemyStatus(EnemyB, OverallMitigationStatusId)],
+            actions: [State(Leaping, LeapingId)]);
+        var result = policy.Ogcd(killableSplash, new ResolverContext(1, default, twoKillsRequired), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+    }
+
+    [Fact]
+    public void LeapingLbIgnoresGuardStanceStatuses()
+    {
+        // 防御姿态（3054 / 4792）不参与斩铁剑减伤判定。
+        Assert.Equal(MitigationKind.None, SamuraiPvpMitigation.KindOf(GuardStatusId));
+        Assert.Equal(MitigationKind.None, SamuraiPvpMitigation.KindOf(4792));
+
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA), EnemyStatus(EnemyA, GuardStatusId)],
+            actions: [State(Leaping, LeapingId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+    }
+
+    [Fact]
+    public void LeapingLbUsesShieldPercentWhenEstimatingKills()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 40% 护盾：满血目标预计只受 36000 伤害，不应释放。
+        var shielded = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0), shieldPercent: 40)],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(shielded, new ResolverContext(1, default), out _).Outcome);
+
+        // 10% 护盾 + 目标 83% 体力：预计伤害 54000 >= 50000，可以斩杀。
+        var shieldedLowHp = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0), hp: 50_000, shieldPercent: 10)],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)]);
+        var result = policy.Ogcd(shieldedLowHp, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+    }
+
+    [Fact]
+    public void MitigationClassificationCoversKeyPvpStatuses()
+    {
+        Assert.Equal(MitigationKind.Reduce, SamuraiPvpMitigation.KindOf(OverallMitigationStatusId));
+        Assert.Equal(MitigationKind.Reduce, SamuraiPvpMitigation.KindOf(BraveryStatusId));
+        Assert.Equal(MitigationKind.Reduce, SamuraiPvpMitigation.KindOf(3224));
+        Assert.Equal(MitigationKind.Absorb, SamuraiPvpMitigation.KindOf(3026));
+        Assert.Equal(MitigationKind.Ward, SamuraiPvpMitigation.KindOf(WardStatusId));
+        Assert.Equal(MitigationKind.Immune, SamuraiPvpMitigation.KindOf(ImmuneStatusId));
+        Assert.Equal(MitigationKind.Transfer, SamuraiPvpMitigation.KindOf(TransferStatusId));
+
+        var bravery = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [EnemyStatus(EnemyA, BraveryStatusId)]);
+        var scan = SamuraiPvpMitigation.Scan(bravery, bravery.Entities.Span[0]);
+        Assert.Equal(1, scan.Count);
+        Assert.False(scan.Blocked);
+        Assert.Equal(SamuraiPvpMitigation.BraveryCut, scan.Cut, 3);
+    }
+
+    [Fact]
+    public void SmiteSkipsBlockedTargetAndUsesRoleActionContainer()
+    {
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(3, 0, 0), hp: 6_000),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0), hp: 12_000),
+            ],
+            statuses: [EnemyStatus(EnemyA, WardStatusId)],
+            actions:
+            [
+                State(Smite, SmiteId),
+                State(RoleActionContainer, SmiteId),
+            ]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSmite, ruleId);
+        Assert.Equal(RoleActionContainer.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyB), result.Intent.Target);
+    }
+
+    [Fact]
+    public void SmiteSkipsWhenSmiteSnapshotIsNotReady()
+    {
+        // 容器经 replace 解析为 43248，但猛击快照显示未就绪（冷却/资源）时不提交，避免宿主校验被拒刷屏。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0), hp: 12_000)],
+            statuses: [SelfStatusPermanent(RoleSmiteSelectedStatusId)],
+            actions:
+            [
+                State(Smite, SmiteId, isUsable: false, isOffCooldown: false),
+                State(RoleActionContainer, SmiteId, isUsable: false, isOffCooldown: false),
+            ]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out _);
+        Assert.Equal(ResolverOutcome.NoDecision, result.Outcome);
+    }
+
+    [Fact]
+    public void SmiteFallsBackToDirectEntryWhenContainerResolvesToOtherRoleAction()
+    {
+        // 容器解析出的不是猛击（例如职能实际选中了敏捷）：不能拿容器当猛击提交，退回直按猛击条目。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0), hp: 12_000)],
+            actions:
+            [
+                State(Smite, SmiteId),
+                State(RoleActionContainer, SprintId),
+            ]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSmite, ruleId);
+        Assert.Equal(Smite.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Fact]
+    public void SmiteSkipsWhenSelectedRoleIsNotSmite()
+    {
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0), hp: 12_000)],
+            statuses: [SelfStatusPermanent(RoleBloodbathSelectedStatusId)],
+            actions:
+            [
+                State(Smite, SmiteId),
+                State(RoleActionContainer, RoleActionContainerId),
+            ]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out _);
+        Assert.Equal(ResolverOutcome.NoDecision, result.Outcome);
+    }
+
+    [Fact]
+    public void SmiteFallsBackToDirectActionWhenContainerUnavailable()
+    {
+        // 不使用容器的场合（例如水晶冲突）容器快照缺失时，应直接按 43248。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0), hp: 12_000)],
+            actions: [State(Smite, SmiteId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSmite, ruleId);
+        Assert.Equal(Smite.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Fact]
+    public void StunFollowsUpWithOgiNamikiriDuringStunWindow()
+    {
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [new StatusSnapshot(EnemyA, StunStatusId, PlayerId, 1_500, 1)],
+            actions: [State(OgiNamikiri, OgiNamikiriId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleStunOgi, ruleId);
+        Assert.Equal(OgiNamikiri.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Fact]
+    public void AutoPurifyUsesPurifyOnCleansableDebuff()
+    {
+        var frame = BuildFrame(
+            enemies: [],
+            statuses: [new StatusSnapshot(PlayerId, StunStatusId, OtherPlayerId, 1_500, 1)],
+            actions: [State(Purify, PurifyId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RulePurify, ruleId);
+        Assert.Equal(Purify.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.Self, result.Intent.Target);
+    }
+
+    [Fact]
+    public void AutoPurifyFallsBackToMeikyoWhenPurifyOnCooldown()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 净化冷却中（不可用）且带有可净化异常：改用明镜止水获得免疫。
+        var frame = BuildFrame(
+            enemies: [],
+            statuses: [new StatusSnapshot(PlayerId, BindStatusId, OtherPlayerId, 1_500, 1)],
+            actions:
+            [
+                State(Purify, PurifyId, isUsable: false, isOffCooldown: false),
+                State(Meikyo, MeikyoId),
+            ]);
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RulePurifyMeikyo, ruleId);
+        Assert.Equal(Meikyo.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.Self, result.Intent.Target);
+
+        // 净化可用时仍优先净化，不用明镜止水。
+        var purifyReady = BuildFrame(
+            enemies: [],
+            statuses: [new StatusSnapshot(PlayerId, BindStatusId, OtherPlayerId, 1_500, 1)],
+            actions:
+            [
+                State(Purify, PurifyId),
+                State(Meikyo, MeikyoId),
+            ]);
+        var purifyResult = policy.Ogcd(purifyReady, new ResolverContext(1, default), out var purifyRule);
+        Assert.Equal(ResolverOutcome.Execute, purifyResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RulePurify, purifyRule);
+        Assert.Equal(Purify.Key, purifyResult.Intent.ActionKey);
+
+        // 明镜止水已变为天道雪月花（预备中）或冷却中：不再作为备用触发。
+        var meikyoReplaced = BuildFrame(
+            enemies: [],
+            statuses:
+            [
+                new StatusSnapshot(PlayerId, BindStatusId, OtherPlayerId, 1_500, 1),
+                SelfStatus(TendoProcStatusId),
+            ],
+            actions:
+            [
+                State(Purify, PurifyId, isUsable: false, isOffCooldown: false),
+                State(Meikyo, MeikyoFinisherId),
+            ]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(meikyoReplaced, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void OgcdMeikyoCastsWhileMovingAndWithinTargetRange()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 明镜止水是瞬发自身能力技：移动中且目标在 20 米内也应发动（Hitbox 距离 9 米 > 旧 8 米门槛）。
+        var moving = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
+            actions: [State(Meikyo, MeikyoId)],
+            isMoving: true);
+        var result = policy.Ogcd(moving, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleMeikyo, ruleId);
+        Assert.Equal(Meikyo.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.Self, result.Intent.Target);
+
+        // 已处于天道雪月花预备（3203）时不再重复开明镜止水。
+        var tendo = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(Meikyo, MeikyoId)],
+            isMoving: true);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(tendo, new ResolverContext(1, default), out _).Outcome);
+
+        // 目标超出 20 米（无法选主目标）时不空开。
+        var far = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(30, 0, 0))],
+            actions: [State(Meikyo, MeikyoId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(far, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void AutoGuardAndSelfHealRespondToHealthThresholds()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        var guardFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(Guard, GuardId)],
+            selfHp: 40_000);
+        var guardResult = policy.Ogcd(guardFrame, new ResolverContext(1, default), out var guardRule);
+        Assert.Equal(ResolverOutcome.Execute, guardResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleGuard, guardRule);
+        Assert.Equal(Guard.Key, guardResult.Intent.ActionKey);
+
+        var healFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(SelfHeal, SelfHealId)],
+            selfHp: 50_000);
+        var healResult = policy.Ogcd(healFrame, new ResolverContext(1, default), out var healRule);
+        Assert.Equal(ResolverOutcome.Execute, healResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfHeal, healRule);
+        Assert.Equal(SelfHeal.Key, healResult.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void SelfHealTakesPriorityOverGuardWhenBothReady()
+    {
+        // 自愈瞬发且复唱短，低血量并且周围≥2 人时也必须先自愈，不能永远被 4 秒防御抢走。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            actions:
+            [
+                State(SelfHeal, SelfHealId),
+                State(Guard, GuardId),
+            ],
+            selfHp: 40_000);
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfHeal, ruleId);
+        Assert.Equal(SelfHeal.Key, result.Intent.ActionKey);
+
+        // 自愈不可用时才轮到防御。
+        var guardOnlyFrame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            actions: [State(Guard, GuardId)],
+            selfHp: 40_000);
+        var guardResult = policy.Ogcd(guardOnlyFrame, new ResolverContext(1, default), out var guardRule);
+        Assert.Equal(ResolverOutcome.Execute, guardResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleGuard, guardRule);
+        Assert.Equal(Guard.Key, guardResult.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GuardRaisesThresholdWhenSelfHealIsUnavailable()
+    {
+        // 上一局死亡时整场没有任何保命动作：自愈在 CD 且生命 65%（原阈值 45/60 都够不到）时也必须开防御。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(Guard, GuardId)],
+            selfHp: 65_000);
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleGuard, ruleId);
+        Assert.Equal(Guard.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GuardRespondsToSuddenHpDropAboveThreshold()
+    {
+        // 满血被爆发打掉 22%：即使还没到 70% 阈值，骤降也立刻触发防御。
+        var policy = new SamuraiPvpPolicy();
+        var calm = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(Guard, GuardId)],
+            sampledAtMs: 1_000,
+            selfHp: 96_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(calm, new ResolverContext(1, default), out _).Outcome);
+
+        var burst = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(Guard, GuardId)],
+            sampledAtMs: 1_300,
+            selfHp: 74_000);
+        var burstResult = policy.Ogcd(burst, new ResolverContext(1, default), out var burstRule);
+        Assert.Equal(ResolverOutcome.Execute, burstResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleGuard, burstRule);
+        Assert.Equal(Guard.Key, burstResult.Intent.ActionKey);
+
+        // 没有继续掉血后（血线稳定在 74%）不再仅凭血量触发防御。
+        var stable = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(Guard, GuardId)],
+            sampledAtMs: 1_600,
+            selfHp: 74_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(stable, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void SelfHealTriggersAtSeventyPercent()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(SelfHeal, SelfHealId)],
+            selfHp: 68_000);
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfHeal, ruleId);
+        Assert.Equal(SelfHeal.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void SelfHealTriggersOnBurstEvenAcrossLongEvaluationGap()
+    {
+        // 生命 80% 高于 75% 常规阈值，但 2.4 秒内掉 20%（模拟读条期间两帧求值间隔）：
+        // 骤降口径必须触发自愈，覆盖"读条期间采样断档导致 drop 永远记 0"的漏判。
+        var policy = new SamuraiPvpPolicy();
+        var calm = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(SelfHeal, SelfHealId)],
+            sampledAtMs: 1_000,
+            selfHp: 100_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(calm, new ResolverContext(1, default), out _).Outcome);
+
+        var burst = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(SelfHeal, SelfHealId)],
+            sampledAtMs: 3_400,
+            selfHp: 80_000);
+        var burstResult = policy.Ogcd(burst, new ResolverContext(1, default), out var burstRule);
+        Assert.Equal(ResolverOutcome.Execute, burstResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfHeal, burstRule);
+        Assert.Equal(SelfHeal.Key, burstResult.Intent.ActionKey);
+
+        // 同样的 80% 但只掉了 10%（未达骤降线）：不触发自愈。
+        var slowPolicy = new SamuraiPvpPolicy();
+        var start = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(SelfHeal, SelfHealId)],
+            sampledAtMs: 1_000,
+            selfHp: 90_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            slowPolicy.Ogcd(start, new ResolverContext(1, default), out _).Outcome);
+        var slowDrop = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(SelfHeal, SelfHealId)],
+            sampledAtMs: 3_400,
+            selfHp: 80_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            slowPolicy.Ogcd(slowDrop, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void SelfSaveChainGuardsAfterLeapingInCrowd()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            actions: [State(Guard, GuardId)],
+            sampledAtMs: 6_000,
+            history: History((Leaping, 5_000)));
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfSave, ruleId);
+        Assert.Equal(Guard.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void SelfSaveChainStopsWhenOutOfDanger()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(20, 0, 0))],
+            actions: [State(Guard, GuardId)],
+            sampledAtMs: 6_000,
+            history: History((Leaping, 5_000)));
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(frame, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void SelfSaveChainPurifiesAfterGuardEnds()
+    {
+        // 防御已结束、仍在危险里：主动交净化续免控（不等身上出现异常状态）。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(Purify, PurifyId)],
+            sampledAtMs: 10_000,
+            history: History((Leaping, 5_000), (Guard, 6_000)));
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfSave, ruleId);
+        Assert.Equal(Purify.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void SelfSaveChainSwitchesToMeikyoNearPurifyExpiry()
+    {
+        // 净化免控 3 秒快结束（已过 2.5 秒）且仍在危险里：切明镜止水续免控。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions: [State(Meikyo, MeikyoId)],
+            sampledAtMs: 12_000,
+            history: History((Leaping, 5_000), (Guard, 6_000), (Purify, 9_500)));
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfSave, ruleId);
+        Assert.Equal(Meikyo.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void AutoHiElixirHealsOutOfMpFirstWithEnemiesNearby()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 周围没人：直接圣灵药回满，不浪费蓝。
+        var safeFrame = BuildFrame(
+            enemies: [],
+            actions: [State(HiElixir, HiElixirId)],
+            selfHp: 30_000);
+        var safeResult = policy.Ogcd(safeFrame, new ResolverContext(1, default), out var safeRule);
+        Assert.Equal(ResolverOutcome.Execute, safeResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleHiElixir, safeRule);
+        Assert.Equal(HiElixir.Key, safeResult.Intent.ActionKey);
+
+        // 周围有人且还有蓝（≥2000 MP）：继续自愈，不交圣灵药。
+        var healFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions:
+            [
+                State(SelfHeal, SelfHealId),
+                State(HiElixir, HiElixirId),
+            ],
+            selfHp: 30_000,
+            selfMp: 4_000);
+        var healResult = policy.Ogcd(healFrame, new ResolverContext(1, default), out var healRule);
+        Assert.Equal(ResolverOutcome.Execute, healResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfHeal, healRule);
+        Assert.Equal(SelfHeal.Key, healResult.Intent.ActionKey);
+
+        // 周围有人且已经把蓝奶空（<2000 MP）：自愈不可用，改交圣灵药。
+        var oomFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions:
+            [
+                State(SelfHeal, SelfHealId, isUsable: false, isOffCooldown: true, isResourceSufficient: false),
+                State(HiElixir, HiElixirId),
+            ],
+            selfHp: 30_000,
+            selfMp: 1_500);
+        var oomResult = policy.Ogcd(oomFrame, new ResolverContext(1, default), out var oomRule);
+        Assert.Equal(ResolverOutcome.Execute, oomResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleHiElixir, oomRule);
+        Assert.Equal(HiElixir.Key, oomResult.Intent.ActionKey);
+
+        // 周围有人、还有蓝但自愈在冷却：等待自愈而不是提前交圣灵药。
+        var cooldownFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions:
+            [
+                State(SelfHeal, SelfHealId, isUsable: false, isOffCooldown: false, isResourceSufficient: true),
+                State(HiElixir, HiElixirId),
+            ],
+            selfHp: 30_000,
+            selfMp: 4_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(cooldownFrame, new ResolverContext(1, default), out _).Outcome);
+
+        // 10 米外没有敌人：仍按安全窗口优先圣灵药。
+        var farEnemyFrame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(15, 0, 0))],
+            actions:
+            [
+                State(SelfHeal, SelfHealId),
+                State(HiElixir, HiElixirId),
+            ],
+            selfHp: 30_000,
+            selfMp: 4_000);
+        var farResult = policy.Ogcd(farEnemyFrame, new ResolverContext(1, default), out var farRule);
+        Assert.Equal(ResolverOutcome.Execute, farResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleHiElixir, farRule);
+        Assert.Equal(HiElixir.Key, farResult.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void AutoHiElixirSkippedWhileMoving()
+    {
+        var policy = new SamuraiPvpPolicy();
+        // 圣灵药是读条技：移动中低血也不提交，避免被 Movement 取消后每帧重试。
+        var moving = BuildFrame(
+            enemies: [],
+            actions: [State(HiElixir, HiElixirId)],
+            selfHp: 30_000,
+            isMoving: true);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(moving, new ResolverContext(1, default), out _).Outcome);
+
+        // 站定同一帧应正常读条。
+        var still = BuildFrame(
+            enemies: [],
+            actions: [State(HiElixir, HiElixirId)],
+            selfHp: 30_000);
+        var result = policy.Ogcd(still, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleHiElixir, ruleId);
+    }
+
+    [Fact]
+    public void ZanshinSkipsAoeWhenNearbySamuraiHasChiten()
+    {
+        var policy = new SamuraiPvpPolicy();
+        var chitenNearby = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            statuses:
+            [
+                SelfStatus(ZanshinReadyStatusId),
+                EnemyStatus(EnemyB, ChitenStatusId),
+            ],
+            actions: [State(Zanshin, ZanshinId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(chitenNearby, new ResolverContext(1, default), out _).Outcome);
+
+        var clear = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ZanshinReadyStatusId)],
+            actions: [State(Zanshin, ZanshinId)]);
+        var result = policy.Ogcd(clear, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleZanshin, ruleId);
+        Assert.Equal(Zanshin.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void GuardStatusPausesGcdAndOgcdOutput()
+    {
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            statuses: [SelfStatus(GuardStatusId)],
+            actions: [State(Yukikaze, YukikazeId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(frame, new ResolverContext(1, default), out _).Outcome);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(frame, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void AutoTargetSelectionRespectsPriorityModes()
+    {
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(3, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(9, 0, 0), hp: 12_000),
+                EnemyPlayer(EnemyC, new Vector3(15, 0, 0)),
+            ],
+            statuses: [Mark(EnemyC)],
+            currentTargetId: EnemyA);
+
+        // 智能：9 米处 20% 体力目标可被猛击收掉，评分最高。
+        Assert.Equal(EnemyB, SamuraiPvpTargeting.SelectAutoTarget(frame, SamuraiPvpSettings.TargetPrioritySmart)!.Value.ObjectId);
+        // 最近：3 米敌人。
+        Assert.Equal(EnemyA, SamuraiPvpTargeting.SelectAutoTarget(frame, SamuraiPvpSettings.TargetPriorityNearest)!.Value.ObjectId);
+        // 生命最低：20% 体力的敌人。
+        Assert.Equal(EnemyB, SamuraiPvpTargeting.SelectAutoTarget(frame, SamuraiPvpSettings.TargetPriorityLowestHp)!.Value.ObjectId);
+        // 优先崩破：仅 EnemyC 带有我方崩破。
+        Assert.Equal(EnemyC, SamuraiPvpTargeting.SelectAutoTarget(frame, SamuraiPvpSettings.TargetPriorityMarked)!.Value.ObjectId);
+    }
+
+    [Fact]
+    public void AutoTargetSelectionSticksToCurrentTargetWithinHysteresis()
+    {
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(5, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ]);
+        // 无粘滞：智能评分按距离选更近的 EnemyA。
+        Assert.Equal(
+            EnemyA,
+            SamuraiPvpTargeting.SelectAutoTarget(frame, SamuraiPvpSettings.TargetPrioritySmart)!.Value.ObjectId);
+        // 带粘滞：保留 EnemyB，新目标只近 1 米（在 4 分迟滞以内）不切换。
+        Assert.Equal(
+            EnemyB,
+            SamuraiPvpTargeting.SelectAutoTarget(frame, SamuraiPvpSettings.TargetPrioritySmart, EnemyB)!.Value.ObjectId);
+        // 明显更好的目标（可被猛击收掉的残血）仍会切换。
+        var executeFrame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(5, 0, 0), hp: 12_000),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ]);
+        Assert.Equal(
+            EnemyA,
+            SamuraiPvpTargeting.SelectAutoTarget(executeFrame, SamuraiPvpSettings.TargetPrioritySmart, EnemyB)!.Value.ObjectId);
+        // 保留目标仍合法；不存在/超距目标不合法。
+        Assert.True(SamuraiPvpTargeting.IsValidAutoTarget(frame, EnemyB, 20f));
+        Assert.False(SamuraiPvpTargeting.IsValidAutoTarget(frame, 999, 20f));
+    }
+
+    [Fact]
+    public void AutoTargetSelectionSkipsBlockedEnemies()
+    {
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(3, 0, 0), hp: 6_000),
+                EnemyPlayer(EnemyB, new Vector3(8, 0, 0)),
+            ],
+            statuses: [EnemyStatus(EnemyA, WardStatusId)],
+            currentTargetId: EnemyB);
+
+        var selected = SamuraiPvpTargeting.SelectAutoTarget(frame, SamuraiPvpSettings.TargetPriorityLowestHp);
+        Assert.NotNull(selected);
+        Assert.Equal(EnemyB, selected!.Value.ObjectId);
+    }
+
+    [Fact]
+    public void GcdTargetFollowsSelectedEnemyWhenReachable()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        var inMelee = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(3, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(4, 0, 0)),
+            ],
+            actions: [State(Yukikaze, YukikazeId)],
+            currentTargetId: EnemyB);
+        var result = policy.Gcd(inMelee, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, ruleId);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyB), result.Intent.Target);
+
+        // 当前选中目标在 8 米（近战连击够不到），近战范围内有别的敌人时先打近战目标。
+        var outOfMelee = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(3, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(8, 0, 0)),
+            ],
+            actions: [State(Yukikaze, YukikazeId)],
+            currentTargetId: EnemyB);
+        var fallback = policy.Gcd(outOfMelee, new ResolverContext(1, default), out _);
+        Assert.Equal(ResolverOutcome.Execute, fallback.Outcome);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), fallback.Intent.Target);
+    }
+
+    [Fact]
+    public void AutoSprintUsesSprint29057OutOfCombatWhileMoving()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 脱战赶路：没有目标且正在移动，未进战也要自动使用 29057 冲刺。
+        var roaming = BuildFrame(
+            enemies: [],
+            actions: [State(Dash, DashId)],
+            isMoving: true,
+            inCombat: false);
+        var result = policy.Ogcd(roaming, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, ruleId);
+        Assert.Equal(Dash.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.Self, result.Intent.Target);
+
+        // 已处于冲刺状态：不重复触发（冲刺再次使用会解除加速）。
+        var sprinting = BuildFrame(
+            enemies: [],
+            statuses: [SelfStatus(PvpSprintStatusId)],
+            actions: [State(Dash, DashId)],
+            isMoving: true,
+            inCombat: false);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(sprinting, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void AutoSprintUsesDashWhenRoleActionSelectedIsSmite()
+    {
+        // 职能选中猛击时容器 43259 只会发动猛击：自动冲刺必须直接按 29057 冲刺，不能按容器。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(12, 0, 0))],
+            statuses: [SelfStatus(RoleSmiteSelectedStatusId)],
+            actions:
+            [
+                State(Sprint, SprintId),
+                State(RoleActionContainer, RoleActionContainerId),
+                State(Dash, DashId),
+            ],
+            isMoving: true);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, ruleId);
+        Assert.Equal(Dash.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
+    public void SmiteSkipsWhenRoleActionSelectedIsSwift()
+    {
+        // 职能选中敏捷时不能按容器补刀，否则会把敏捷当猛击放出去。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0), hp: 12_000)],
+            statuses: [SelfStatus(RoleSprintSelectedStatusId)],
+            actions: [State(Smite, SmiteId)]);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out _);
+        Assert.Equal(ResolverOutcome.NoDecision, result.Outcome);
+    }
+
+    [Fact]
+    public void PullLaneMaintainsSprintOutOfCombatWithIdleOgcdFlag()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 宿主脱战只运行 Pull 队列：这里必须返回带 AllowIdleOgcd 的冲刺意图。
+        var roaming = BuildFrame(
+            enemies: [],
+            actions: [State(Dash, DashId)],
+            inCombat: false);
+        var result = policy.Pull(roaming, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, ruleId);
+        Assert.Equal(Dash.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.Self, result.Intent.Target);
+        Assert.True(result.Intent.AllowIdleOgcd);
+
+        // 已有冲刺状态：不重复按。
+        var sprinting = BuildFrame(
+            enemies: [],
+            statuses: [SelfStatus(PvpSprintStatusId)],
+            actions: [State(Dash, DashId)],
+            inCombat: false);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Pull(sprinting, new ResolverContext(1, default), out _).Outcome);
+
+        // 进战后 Pull 队列不产出动作，交由常规 Ogcd 队列。
+        var fighting = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions: [State(Dash, DashId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Pull(fighting, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void AutoSprintRenewsWheneverSprintStatusDrops()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 脱战站着不动、没有冲刺状态也要补放（冲刺状态永久，只有发动其它技能才会掉）。
+        var standing = BuildFrame(
+            enemies: [],
+            actions: [State(Dash, DashId)],
+            inCombat: false);
+        var standingResult = policy.Ogcd(standing, new ResolverContext(1, default), out var standingRule);
+        Assert.Equal(ResolverOutcome.Execute, standingResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, standingRule);
+        Assert.Equal(Dash.Key, standingResult.Intent.ActionKey);
+
+        // 战斗中近战刚打完技能导致 1342 被移除：立刻续上 29057，不需要满足追击/移动条件。
+        var inCombatDropped = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            statuses: [SelfStatus(EchoStatusId)],
+            actions: [State(Dash, DashId)]);
+        var droppedResult = policy.Ogcd(inCombatDropped, new ResolverContext(1, default), out var droppedRule);
+        Assert.Equal(ResolverOutcome.Execute, droppedResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, droppedRule);
+        Assert.Equal(Dash.Key, droppedResult.Intent.ActionKey);
+
+        // 敏捷状态 4477 不再阻塞冲刺续放（两者分开）。
+        var swiftButNoSprint = BuildFrame(
+            enemies: [],
+            statuses: [SelfStatus(SwiftStatusId)],
+            actions: [State(Dash, DashId)],
+            inCombat: false);
+        var swiftResult = policy.Ogcd(swiftButNoSprint, new ResolverContext(1, default), out var swiftRule);
+        Assert.Equal(ResolverOutcome.Execute, swiftResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, swiftRule);
+        Assert.Equal(Dash.Key, swiftResult.Intent.ActionKey);
+
+        // 已有冲刺状态 1342 时不重复按（再次使用会把冲刺取消）。
+        var hasSprint = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            statuses: [SelfStatus(EchoStatusId), SelfStatus(PvpSprintStatusId)],
+            actions: [State(Dash, DashId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(hasSprint, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void AutoSwiftUsesRoleContainerIndependentlyFromSprint()
+    {
+        // 冲刺状态 1342 正在生效、职能选中敏捷时，残血的敏捷仍应独立触发（不被冲刺状态阻塞）。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0))],
+            statuses: [SelfStatus(PvpSprintStatusId), SelfStatus(RoleSprintSelectedStatusId)],
+            actions:
+            [
+                State(Dash, DashId),
+                State(RoleActionContainer, RoleActionContainerId),
+                State(Sprint, SprintId),
+            ],
+            selfHp: 50_000);
+
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSwift, ruleId);
+        Assert.Equal(RoleActionContainer.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.Self, result.Intent.Target);
+
+        // 独立开关：关闭自动敏捷后不再触发。
+        var settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.AutoSwift] = SettingValue.FromBool(false),
+        };
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(frame, new ResolverContext(1, default, settings), out _).Outcome);
+    }
+
+    [Fact]
+    public void AutoSwiftSkipsWhenRoleSelectedIsSmite()
+    {
+        // 职能选中猛击时容器 43259 只会发动猛击：自动敏捷不能按容器，否则会把猛击当敏捷放出去。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0))],
+            statuses: [SelfStatus(PvpSprintStatusId), SelfStatus(RoleSmiteSelectedStatusId)],
+            actions:
+            [
+                State(RoleActionContainer, RoleActionContainerId),
+                State(Sprint, SprintId),
+            ],
+            selfHp: 50_000);
+
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(frame, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void TargetUnderChitenIsSkippedAndStopsAttacks()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 自动选敌：3 米残血但处于地天的武士被跳过，改选 6 米普通敌人。
+        var autoFrame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(3, 0, 0), hp: 6_000),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+            ],
+            statuses: [EnemyStatus(EnemyA, ChitenStatusId)],
+            currentTargetId: EnemyA);
+        Assert.Equal(
+            EnemyB,
+            SamuraiPvpTargeting.SelectAutoTarget(autoFrame, SamuraiPvpSettings.TargetPrioritySmart)!.Value.ObjectId);
+        Assert.Equal(
+            EnemyB,
+            SamuraiPvpTargeting.SelectAutoTarget(autoFrame, SamuraiPvpSettings.TargetPriorityNearest)!.Value.ObjectId);
+        Assert.Equal(
+            EnemyB,
+            SamuraiPvpTargeting.SelectAutoTarget(autoFrame, SamuraiPvpSettings.TargetPriorityLowestHp)!.Value.ObjectId);
+
+        // GCD：当前目标是地天武士时换打近战范围内另一个非地天敌人。
+        var gcdFrame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(3, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(4, 0, 0)),
+            ],
+            statuses: [EnemyStatus(EnemyA, ChitenStatusId)],
+            actions: [State(Yukikaze, YukikazeId)],
+            currentTargetId: EnemyA);
+        var gcdResult = policy.Gcd(gcdFrame, new ResolverContext(1, default), out var gcdRule);
+        Assert.Equal(ResolverOutcome.Execute, gcdResult.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, gcdRule);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyB), gcdResult.Intent.Target);
+
+        // 只有地天武士可选时自动停手：GCD、猛击、斩铁剑与刀背击打都不打。
+        var onlyChiten = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0), hp: 6_000)],
+            statuses: [EnemyStatus(EnemyA, ChitenStatusId), Mark(EnemyA)],
+            actions:
+            [
+                State(Yukikaze, YukikazeId),
+                State(Smite, SmiteId),
+                State(Leaping, LeapingId),
+                State(Stun, StunId),
+            ],
+            currentTargetId: EnemyA);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(onlyChiten, new ResolverContext(1, default), out _).Outcome);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(onlyChiten, new ResolverContext(1, default), out _).Outcome);
+        Assert.Null(SamuraiPvpTargeting.SelectLeapingTarget(onlyChiten));
+        Assert.Null(SamuraiPvpTargeting.SelectSmiteTarget(onlyChiten));
+    }
+
+    [Fact]
+    public void PermanentPvpStatusWithZeroRemainingIsDetected()
+    {
+        var policy = new SamuraiPvpPolicy();
+
+        // 冲刺 1342 是永久状态，帧里剩余毫秒为 0：必须识别为已存在，不能再按 29057（再次使用会解除冲刺）。
+        var sprinting = BuildFrame(
+            enemies: [],
+            statuses: [SelfStatusPermanent(PvpSprintStatusId)],
+            actions: [State(Dash, DashId)],
+            inCombat: false);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Pull(sprinting, new ResolverContext(1, default), out _).Outcome);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(sprinting, new ResolverContext(1, default), out _).Outcome);
+
+        // 职能选中标记 4486/4487/4488 同样是永久状态：剩余 0 时也必须识别出选中的是敏捷，不能误按容器放猛击。
+        var swiftSelected = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0), hp: 6_000)],
+            statuses: [SelfStatusPermanent(RoleSprintSelectedStatusId)],
+            actions:
+            [
+                State(Smite, SmiteId),
+                State(RoleActionContainer, RoleActionContainerId),
+            ]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(swiftSelected, new ResolverContext(1, default), out _).Outcome);
+        Assert.Equal(RoleSprintSelectedStatusId, SamuraiPvpTargeting.RoleSelectionStatus(swiftSelected));
+    }
+
+    [Fact]
+    public void PackageExposesSinglePvpRotationWithoutTimelineDependency()
+    {
+        var package = new SamuraiPvpPackageEntry();
+        Assert.Equal("AEAssist.ACR.SamuraiPvpAI", package.PackageId.Value);
+        var info = Assert.Single(package.GetRotations());
+        Assert.Equal("ai.sam.pvp", info.RotationId.Value);
+        Assert.Equal("PvP", info.Kind);
+        Assert.Contains(JobId.Samurai, info.SupportedJobs);
+
+        package.Start(null!);
+        var frozen = package.CreateRotation(info.RotationId).Freeze();
+        // Pull（脱战维持冲刺）、Gcd、Ogcd 三条队列。
+        Assert.Equal(3, frozen.Resolvers.Count);
+        Assert.NotNull(frozen.Ui);
+        Assert.NotEmpty(frozen.Ui.Changelog);
+        Assert.Contains(frozen.StandalonePanels, panel => panel is PriorityDebugPanelBase);
+        Assert.Contains(SamuraiPvpCommands.CommandToggleLeapingLb, frozen.CommandHandlers.Keys);
+    }
+
+    // 自保让路断言：GCD 通道撤销蓄势并让出本帧，oGCD 通道立即交出自保技能。
+    private static void AssertSelfSaveYields(
+        CombatFrame frame,
+        IReadOnlyDictionary<string, SettingValue> settings,
+        string expectedOgcdRule,
+        ActionCatalogKey expectedAction)
+    {
+        // GCD 转好且无在途动作（宿主空闲窗口）才允许让路与插入自保能力技。
+        var windowed = frame with { ExecutionWindow = IdleWindow() };
+        var policy = new SamuraiPvpPolicy();
+        var context = new ResolverContext(1, default, settings);
+        var gcd = policy.Gcd(windowed, context, out var gcdRule);
+        Assert.Equal(ResolverOutcome.StopLane, gcd.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleSelfSaveYield, gcdRule);
+        Assert.False(policy.IsChitenHoldActive);
+
+        var ogcd = policy.Ogcd(windowed, context, out var ogcdRule);
+        Assert.Equal(ResolverOutcome.Execute, ogcd.Outcome);
+        Assert.Equal(expectedOgcdRule, ogcdRule);
+        Assert.Equal(expectedAction, ogcd.Intent.ActionKey);
+        // 插槽耗尽但 GCD 空闲时必须带 AllowIdleOgcd 才能被宿主放行，否则让路会让两个通道同时空转。
+        Assert.True(ogcd.Intent.AllowIdleOgcd);
+    }
+
+    private static CombatFrame BuildFrame(
+        IReadOnlyList<EntitySnapshot> enemies,
+        IReadOnlyList<StatusSnapshot>? statuses = null,
+        IReadOnlyList<ActionStateSnapshot>? actions = null,
+        ComboSnapshot? combo = null,
+        long sampledAtMs = 1_000,
+        uint selfHp = 100_000,
+        uint selfMp = 10_000,
+        ulong? currentTargetId = null,
+        bool isMoving = false,
+        bool inCombat = true,
+        ExecutionWindow window = default,
+        ExecutionHistory history = default)
+    {
+        var currentTarget = currentTargetId ?? (enemies.Count > 0 ? enemies[0].ObjectId : (ulong?)null);
+        var player = new PlayerSnapshot(
+            PlayerId,
+            JobId.Samurai,
+            100,
+            Vector3.Zero,
+            0f,
+            selfHp,
+            100_000,
+            selfMp,
+            10_000,
+            IsMoving: isMoving,
+            IsCasting: false,
+            CastActionId: null,
+            CastRemainingMs: null,
+            IsDead: false,
+            InCombat: inCombat,
+            CurrentTargetObjectId: currentTarget)
+        {
+            HitboxRadiusYalms = 0.5f,
+            Combo = combo ?? new ComboSnapshot(0, 0),
+        };
+
+        var encounter = new EncounterSnapshot(
+            InCombat: inCombat,
+            CombatElapsedMs: 10_000,
+            CountdownRemainingMs: null,
+            TerritoryId: 1,
+            ContentId: 1,
+            DutyState.InProgress,
+            WeatherId: 1,
+            IsPvp: true,
+            IsHighEndDuty: false,
+            IsLevelSynced: false,
+            SyncedLevel: null);
+
+        return new CombatFrame(
+            new CombatFrameHeader(sampledAtMs, 1, 1),
+            player,
+            new CurrentTargetSnapshot(currentTarget),
+            ReadOnlyMemory<PartyMemberSnapshot>.Empty,
+            enemies.ToArray(),
+            (statuses ?? []).ToArray(),
+            null,
+            (actions ?? []).ToArray(),
+            encounter,
+            window,
+            default,
+            history,
+            default,
+            default,
+            default,
+            default);
+    }
+
+    // GCD 恰好转好且无在途动作：Gcd 通道可在此空闲窗口提交带 AllowIdleOgcd 的能力技。
+    private static ExecutionWindow IdleWindow() => new(
+        GcdCycle: 1,
+        GcdDurationMs: 2_400,
+        GcdRemainingMs: 0,
+        GcdQueueOpenMs: 500,
+        AnimationLockRemainingMs: 0,
+        EstimatedLatencyMs: 0,
+        SafetyMarginMs: 0,
+        WeaveLockBudgetMs: 600,
+        WeavesThatFit: 0,
+        AllowedWeaves: 0,
+        ConfirmedWeaveCount: 0,
+        SubmittedWeaveReservations: 0,
+        SubmittedReservations: 0,
+        RemainingWeaveCapacity: 0,
+        CanSubmitGcd: true,
+        OgcdQueueOpen: true,
+        CanSubmitOgcd: false,
+        SecondHalfOpen: false,
+        ClosedForCycle: false);
+
+    // GCD 排队窗：宿主视为可提交 GCD，但 GCD 尚未转好（原生队列可能还没开）。
+    private static ExecutionWindow QueueWindow(long remainMs) => new(
+        GcdCycle: 1,
+        GcdDurationMs: 2_200,
+        GcdRemainingMs: remainMs,
+        GcdQueueOpenMs: 500,
+        AnimationLockRemainingMs: 0,
+        EstimatedLatencyMs: 0,
+        SafetyMarginMs: 0,
+        WeaveLockBudgetMs: 600,
+        WeavesThatFit: 0,
+        AllowedWeaves: 0,
+        ConfirmedWeaveCount: 0,
+        SubmittedWeaveReservations: 0,
+        SubmittedReservations: 0,
+        RemainingWeaveCapacity: 0,
+        CanSubmitGcd: true,
+        OgcdQueueOpen: false,
+        CanSubmitOgcd: false,
+        SecondHalfOpen: true,
+        ClosedForCycle: false);
+
+    private static EntitySnapshot EnemyPlayer(
+        ulong id,
+        Vector3 position,
+        uint hp = 60_000,
+        uint? shieldPercent = null) => new(
+        id,
+        1,
+        CombatEntityCategory.Friendly,
+        position,
+        0.5f,
+        0f,
+        null,
+        false,
+        null,
+        null,
+        IsTargetable: true,
+        IsHostile: false,
+        IsDead: false,
+        InCombat: true,
+        CurrentHp: hp,
+        MaxHp: 60_000,
+        CurrentMp: 10_000,
+        MaxMp: 10_000,
+        CurrentTargetObjectId: PlayerId)
+    {
+        IsPlayerCharacter = true,
+        ShieldPercent = shieldPercent,
+    };
+
+    private static StatusSnapshot SelfStatus(uint statusId) =>
+        new(PlayerId, statusId, PlayerId, 9_000, 1);
+
+    // 永久状态（冲刺 1342、职能选中标记）在帧里剩余时间为 0。
+    private static StatusSnapshot SelfStatusPermanent(uint statusId) =>
+        new(PlayerId, statusId, PlayerId, 0, 1);
+
+    private static StatusSnapshot EnemyStatus(ulong targetId, uint statusId) =>
+        new(targetId, statusId, OtherPlayerId, 8_000, 1);
+
+    private static StatusSnapshot Mark(ulong targetId) =>
+        new(targetId, MarkStatusId, PlayerId, 3_000, 1);
+
+    // 构造执行历史：每次提交记录一条 Submitted 条目（自保链靠它判断斩铁剑/防御/净化是否刚用过）。
+    private static ExecutionHistory History(params (ActionCatalogEntry Entry, long AtMs)[] entries)
+    {
+        var list = new ExecutionHistoryEntry[entries.Length];
+        for (var i = 0; i < entries.Length; i++)
+        {
+            var (entry, at) = entries[i];
+            list[i] = new ExecutionHistoryEntry(
+                i + 1,
+                new AttemptId(1, i + 1),
+                null,
+                entry.Key,
+                entry.CanonicalId,
+                PlayerId,
+                0,
+                null,
+                at,
+                ExecutionHistoryState.Submitted,
+                ExecutionEvidenceKind.RequestAccepted);
+        }
+        return new ExecutionHistory(list);
+    }
+
+    private static ActionStateSnapshot State(
+        ActionCatalogEntry entry,
+        uint resolvedId,
+        bool isUsable = true,
+        bool isOffCooldown = true,
+        bool isResourceSufficient = true) => new(
+        entry.Key,
+        Availability.Available,
+        entry.CanonicalId,
+        resolvedId,
+        IsUnlocked: true,
+        IsUsable: isUsable,
+        CooldownDurationMs: 2_500,
+        CooldownRemainingMs: 0,
+        CurrentCharges: 1,
+        MaximumCharges: 1,
+        NextChargeRemainingMs: 0,
+        CastTimeMs: 0,
+        AnimationLockMs: 600,
+        RecastGroup: 0,
+        RangeYalms: 20f,
+        entry.TargetCompatibility,
+        IsOffCooldown: isOffCooldown,
+        IsResourceSufficient: isResourceSufficient);
+}

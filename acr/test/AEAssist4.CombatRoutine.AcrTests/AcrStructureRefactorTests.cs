@@ -647,6 +647,7 @@ public sealed class AcrStructureRefactorTests
     [InlineData("DragoonAI")]
     [InlineData("NinjaAI")]
     [InlineData("SamuraiAI")]
+    [InlineData("SamuraiPvpAI")]
     [InlineData("ReaperAI")]
     [InlineData("ViperAI")]
     [InlineData("BlueMageAI")]

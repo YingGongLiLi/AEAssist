@@ -1,0 +1,683 @@
+using AEAssist4.ACR.Common;
+using AEAssist4.CombatRoutine.Contracts;
+using AEAssist4.Jobs.Samurai;
+using static AEAssist.ACR.SamuraiPvpAI.SamuraiPvpActions;
+using static AEAssist.ACR.SamuraiPvpAI.SamuraiPvpTargeting;
+
+namespace AEAssist.ACR.SamuraiPvpAI;
+
+/// <summary>武士 PvP 执行策略：不依赖时间轴，按帧上下文与设置评估 GCD/oGCD 决策。</summary>
+internal sealed class SamuraiPvpPolicy
+{
+    private const long StunWindowMs = 2_000;
+    private const long SmiteDiagIntervalMs = 1_000;
+    private const long DefenseDiagIntervalMs = 1_000;
+    // 掉血骤降采样窗口：要覆盖一次 GCD 读条（奥义斩浪/天道雪月花 1.5 秒）期间策略不被求值的空档，
+    // 否则读条结束后最新一次采样与上一次相隔超过窗口，骤降永远记成 0。
+    private const long HpDropWindowMs = 2_500;
+    private const float SmiteDiagEnemyRange = 12f;
+    // 地天蓄势停手：一次窗口最长 1.5 秒（地天反击挂崩破 + 等崩破过最小龄），避免永久停手；
+    // 释放斩铁剑或窗口到点后重新计时，需重新满足"地天 + 崩破"才再次蓄势。
+    private const long ChitenHoldMaxMs = 1_500;
+    // 读条被打断后的退避窗口：宿主仅静默 500ms（CastSettleHoldMs），比 1.32/1.5 秒读条短，
+    // 旧逻辑取消后下一帧就换目标重读，形成"起手-打断-起手"连环。退避 1.2 秒再重新起手。
+    private const long CastInterruptBackoffMs = 1_200;
+    // 读条至少被观察到这么久才判定"被打断"，排除排队提交/读条刚开始一帧的采样抖动。
+    private const long CastInterruptObserveMs = 150;
+
+    private readonly IGameLogHost? _log;
+    private bool _leapingLbPaused;
+    private long _lastLeapingAtMs = long.MinValue;
+    private ulong _lastStunTargetObjectId;
+    private long _lastStunAtMs = long.MinValue;
+    private long _lastSmiteDiagAtMs = long.MinValue;
+    private long _lastChitenDiagAtMs = long.MinValue;
+    private long _lastLeapingDiagAtMs = long.MinValue;
+    private long _lastDefenseDiagAtMs = long.MinValue;
+    private int? _lastHpPercent;
+    private long _lastHpAtMs = long.MinValue;
+    private int _lastHpDropPercent;
+    private long _chitenHoldStartMs = long.MinValue;
+    private bool _chitenHoldConsumed;
+    private uint _trackedCastActionId;
+    private long _trackedCastStartMs = long.MinValue;
+    private long _castBackoffUntilMs = long.MinValue;
+
+    public SamuraiPvpPolicy(IGameLogHost? log = null)
+    {
+        _log = log;
+    }
+
+    /// <summary>热键切换的自动斩铁剑暂停状态。</summary>
+    public bool IsLeapingLbPaused => _leapingLbPaused;
+
+    /// <summary>当前是否处于地天蓄势停手窗口（供调试面板显示）。</summary>
+    public bool IsChitenHoldActive =>
+        _chitenHoldStartMs != long.MinValue && !_chitenHoldConsumed;
+
+    /// <summary>进入 rotation 时重置跨帧标量状态。</summary>
+    public void Reset()
+    {
+        _leapingLbPaused = false;
+        _lastLeapingAtMs = long.MinValue;
+        _lastStunTargetObjectId = 0;
+        _lastStunAtMs = long.MinValue;
+        _lastSmiteDiagAtMs = long.MinValue;
+        _lastChitenDiagAtMs = long.MinValue;
+        _lastLeapingDiagAtMs = long.MinValue;
+        _lastDefenseDiagAtMs = long.MinValue;
+        _lastHpPercent = null;
+        _lastHpAtMs = long.MinValue;
+        _lastHpDropPercent = 0;
+        _chitenHoldStartMs = long.MinValue;
+        _chitenHoldConsumed = false;
+        _trackedCastActionId = 0;
+        _trackedCastStartMs = long.MinValue;
+        _castBackoffUntilMs = long.MinValue;
+    }
+
+    /// <summary>翻转自动斩铁剑暂停状态（热键命令调用）。</summary>
+    public void ToggleLeapingLbPause() => _leapingLbPaused = !_leapingLbPaused;
+
+    /// <summary>
+    /// 跟踪天道雪月花（41454）/奥义斩浪（29530）读条是否被提前打断：
+    /// 观察到读条开始后消失，而前置条件仍未消耗（天道 proc 还在 / 奥义仍是 29530 可用），
+    /// 即视为被打断（移动、受控、目标丢失等），进入退避窗口，避免同帧立刻换目标重读。
+    /// </summary>
+    private void TrackCastInterrupt(ICombatFrame frame)
+    {
+        var now = frame.Header.SampledAtMs;
+        var casting = frame.Player.IsCasting == true || (frame.Player.CastRemainingMs ?? 0) > 0;
+        var castId = frame.Player.CastActionId ?? 0;
+        if (casting && (castId == MeikyoFinisherId || castId == OgiNamikiriId))
+        {
+            if (_trackedCastActionId != castId)
+            {
+                _trackedCastActionId = castId;
+                _trackedCastStartMs = now;
+            }
+            return;
+        }
+        if (_trackedCastActionId == 0)
+            return;
+
+        var tracked = _trackedCastActionId;
+        var startedAt = _trackedCastStartMs;
+        _trackedCastActionId = 0;
+        _trackedCastStartMs = long.MinValue;
+        if (now - startedAt < CastInterruptObserveMs)
+            return;
+
+        var interrupted = tracked == MeikyoFinisherId
+            ? HasSelfStatus(frame, TendoProcStatusId)
+            : (FrameQuery.Action(frame, OgiNamikiri.Key)?.ResolvedId ?? 0) == OgiNamikiriId
+                && FrameQuery.ActionReadyForExplicitTarget(frame, OgiNamikiri.Key);
+        if (interrupted)
+            _castBackoffUntilMs = now + CastInterruptBackoffMs;
+    }
+
+    /// <summary>评估 GCD 队列：基础连击、回天三式、奥义斩浪、明镜止水终结与回返。</summary>
+    public ResolverResult Gcd(ICombatFrame frame, IResolverContext context, out string? matchedRuleId)
+    {
+        // 先更新读条打断跟踪，使本帧及后续帧的读条规则能吃到退避窗口。
+        TrackCastInterrupt(frame);
+
+        if (!SamuraiPvpTargeting.InPvpCombat(frame) || IsDefensiveHold(frame))
+        {
+            matchedRuleId = null;
+            return ResolverResult.NoDecision;
+        }
+
+        // 宿主解析链是 Always → Gcd → Ogcd，GCD 通道先给出动作就会短路掉整个 oGCD 队列；
+        // 斩铁剑优先级大于一切，因此这里先评估一次斩铁剑，满足条件时直接以 oGCD 意图插队，
+        // 不让任意 GCD 连击/回返抢在它前面。
+        // 但 Gcd 通道在 GCD 末段排队窗口（剩余 ≤ 排队窗口）也会被调用，此时 oGCD 插槽窗口已经关闭
+        // （weavesThatFit=0），给出的 oGCD 意图必然被宿主以 WindowUnavailable 拒绝。若在此处误上锁，
+        // 下一次真正可提交的早期窗口反而会被锁住，表现为"挂上崩破却不斩"。因此只有窗口真的允许
+        // 能力技提交（空闲 idle 窗口或 oGCD 队列开放）时才从 Gcd 通道抢先评估斩铁剑。
+        var window = frame.ExecutionWindow;
+        if (window.CanSubmitIdleOgcd || window.CanSubmitOgcd)
+        {
+            var leaping = EvaluateLeapingPriority(frame, context, out matchedRuleId);
+            if (leaping.Outcome == ResolverOutcome.Execute)
+                return leaping;
+        }
+
+        // 自保优先：自保链（斩后自保链/净化/圣灵药/自愈/防御）任一技能要出手时，
+        // 立即撤销地天蓄势窗口并让出本帧 GCD（不产出 GCD 意图），让 oGCD 通道先把保命技能交出去，
+        // 而不是让连击/回返/蓄势停手把自愈等保命压在后面。自保技能交完后蓄势条件仍成立会重新开窗。
+        // 只在宿主当前真的能提交 oGCD（有插槽或空闲窗口）时才让路：若本周期插槽已用尽且 GCD 未转好，
+        // 让路只会让 GCD 与 oGCD 两个通道都出不了动作，卡死到下一周期（而下一周期要靠 GCD 才能开启）。
+        if ((window.CanSubmitOgcd || window.CanSubmitIdleOgcd) && ShouldYieldToSelfSave(frame, context))
+        {
+            RevokeChitenHold();
+            matchedRuleId = SamuraiPvpGcdRules.RuleSelfSaveYield;
+            return ResolverResult.StopLane;
+        }
+
+        // 地天蓄势停手：地天反击姿态期间已有人带我方崩破时，暂停 GCD 连击，让游戏停在空闲窗口，
+        // 一方面给斩铁剑留出随时可插队的释放空间，另一方面地天反击可以继续给更多敌人挂崩破。
+        // 注意斩铁剑优先级评估在上方已经先跑过：本帧能斩就直接斩，只有"暂时斩不了"才进入蓄势。
+        if (ShouldChitenHold(frame, context))
+        {
+            matchedRuleId = SamuraiPvpGcdRules.RuleChitenHold;
+            return ResolverResult.StopLane;
+        }
+
+        var target = SamuraiPvpTargeting.SelectGcdTarget(frame, SamuraiPvpTargeting.OgiRange);
+        var distance = target is { } targetEntity
+            ? SamuraiPvpTargeting.HitboxDistance(frame, targetEntity)
+            : null;
+        var stunnedByUs = target is { } stunnedTarget
+            && (SamuraiPvpTargeting.HasOurStun(frame, stunnedTarget.ObjectId)
+                || (_lastStunTargetObjectId == stunnedTarget.ObjectId
+                    && _lastStunAtMs != long.MinValue
+                    && frame.Header.SampledAtMs - _lastStunAtMs <= StunWindowMs));
+        var ctx = new SamuraiPvpGcdContext(
+            frame,
+            context,
+            target,
+            distance,
+            hasEcho: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.EchoStatusId),
+            hasTendoProc: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.TendoProcStatusId),
+            comboStage: SamuraiPvpTargeting.ComboStage(frame),
+            finisherRecentlyUsed: FrameQuery.RecentlyUsedAction(frame, SamuraiPvpActions.MeikyoFinisher.Key, 5_000)
+                || FrameQuery.RecentlyUsedAction(frame, SamuraiPvpActions.MeikyoKaeshi.Key, 5_000),
+            targetStunnedByUs: stunnedByUs,
+            hasNearbyChitenEnemy: SamuraiPvpTargeting.HasNearbyChitenEnemy(
+                frame, SamuraiPvpTargeting.ChitenAoeAvoidRange),
+            castBackoff: frame.Header.SampledAtMs < _castBackoffUntilMs);
+
+        var gcdResult = SamuraiPvpGcdRules.Evaluate(in ctx, out matchedRuleId);
+        DiagnoseChiten(frame, matchedRuleId, in gcdResult);
+        return gcdResult;
+    }
+
+    /// <summary>评估 oGCD 队列：自动斩铁剑、残心、地天、明镜止水、早天、刀背击打与职能技能。</summary>
+    public ResolverResult Ogcd(ICombatFrame frame, IResolverContext context, out string? matchedRuleId)
+    {
+        // 防御/圣灵药读条期间暂停所有输出；PvP 区域内即使未进战也允许评估自动冲刺（赶路用），
+        // 其余规则在 EvaluateSprintOnly 之外的完整链里才会评估（由各规则自行检查目标/敌人）。
+        if (!SamuraiPvpTargeting.IsPvpSamurai(frame) || IsDefensiveHold(frame))
+        {
+            matchedRuleId = null;
+            return ResolverResult.NoDecision;
+        }
+
+        // 非战斗时只维持自动冲刺，不更新掉血采样（避免脱战治疗/区域切换被算成"骤降"）。
+        if (!SamuraiPvpTargeting.InPvpCombat(frame))
+            return SamuraiPvpOgcdRules.EvaluateSprintOnly(frame, context, out matchedRuleId);
+
+        var target = SamuraiPvpTargeting.SelectPrimaryTarget(frame, SamuraiPvpTargeting.SotenRange);
+        var distance = target is { } targetEntity
+            ? SamuraiPvpTargeting.HitboxDistance(frame, targetEntity)
+            : null;
+        var leapingPaused = _leapingLbPaused
+            || SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingPause, false);
+        var killCount = Math.Clamp(
+            SettingQuery.ReadIntOrDefault(context, SamuraiPvpSettings.LeapingKillCount, 1), 1, 5);
+        var safetyStop = SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingSafetyStop, true);
+        var finisherPending = FrameQuery.RecentlyUsedAction(frame, SamuraiPvpActions.MeikyoFinisher.Key, 5_000)
+            || FrameQuery.RecentlyUsedAction(frame, SamuraiPvpActions.MeikyoKaeshi.Key, 5_000);
+        var smite = SamuraiPvpTargeting.SelectSmiteTarget(frame);
+        var hpPercent = FrameQuery.HpPercent(frame.Player);
+        var hpDrop = TrackHpDrop(frame, hpPercent);
+        // 与 GCD 通道共用同一个蓄势判定（同一帧内幂等）：蓄势期间只放斩铁剑与保命链。
+        var chitenHold = ShouldChitenHold(frame, context);
+
+        var ctx = new SamuraiPvpOgcdContext(
+            frame,
+            context,
+            target,
+            distance,
+            hpPercent: hpPercent,
+            targetHpPercent: target is { } hpTarget ? FrameQuery.HpPercent(hpTarget) ?? 100 : 100,
+            nearbyEnemies: SamuraiPvpTargeting.CountNearbyEnemies(frame, SamuraiPvpTargeting.NearbyEnemyRadius),
+            recentHpDropPercent: hpDrop,
+            hasEcho: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.EchoStatusId),
+            hasTendoProc: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.TendoProcStatusId),
+            hasMeikyoFinisherPending: finisherPending,
+            hasZanshinProc: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.ZanshinReadyStatusId)
+                || SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.ZanshinReadyAltStatusId)
+                || FrameQuery.Action(frame, SamuraiPvpActions.Chiten.Key)?.ResolvedId == SamuraiPvpActions.ZanshinId,
+            hasChitenBuff: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.ChitenStatusId),
+            chitenHold: chitenHold,
+            leapingPaused: leapingPaused,
+            leapingKillCount: killCount,
+            leapingSafetyStop: safetyStop,
+            lastLeapingAtMs: _lastLeapingAtMs,
+            smiteTarget: smite?.Target,
+            smiteDistance: smite?.Distance,
+            hasPurifyableDebuff: SamuraiPvpTargeting.HasPurifyableDebuff(frame),
+            useRoleActionContainer: SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.RoleActionContainer, true));
+
+        var result = SamuraiPvpOgcdRules.Evaluate(in ctx, out matchedRuleId);
+        if (result.Outcome == ResolverOutcome.Execute && matchedRuleId is not null)
+        {
+            if (string.Equals(matchedRuleId, SamuraiPvpOgcdRules.RuleLeapingLb, StringComparison.Ordinal))
+                _lastLeapingAtMs = frame.Header.SampledAtMs;
+            else if (string.Equals(matchedRuleId, SamuraiPvpOgcdRules.RuleStun, StringComparison.Ordinal)
+                && ctx.Target is { } stunnedTarget)
+            {
+                _lastStunTargetObjectId = stunnedTarget.ObjectId;
+                _lastStunAtMs = frame.Header.SampledAtMs;
+            }
+        }
+        DiagnoseSmite(frame, in ctx, smite, matchedRuleId, in result);
+        DiagnoseChiten(frame, matchedRuleId, in result);
+        DiagnoseLeaping(frame, in ctx, matchedRuleId, in result);
+        DiagnoseDefense(frame, in ctx, matchedRuleId, in result);
+        return result;
+    }
+
+    // 血量骤降采样：同一帧 GCD/oGCD 两个通道共用一次采样——重复调用直接返回本帧已算好的骤降值，
+    // 避免第二个通道把第一个通道算出的骤降覆盖成 0。相邻采样间隔不超过 HpDropWindowMs 时记录掉落百分比。
+    private int TrackHpDrop(ICombatFrame frame, int? hpPercent)
+    {
+        if (hpPercent is not { } current)
+            return 0;
+        var now = frame.Header.SampledAtMs;
+        if (_lastHpAtMs == now)
+            return _lastHpDropPercent;
+        var drop = 0;
+        if (_lastHpPercent is { } last
+            && _lastHpAtMs != long.MinValue
+            && now > _lastHpAtMs
+            && now - _lastHpAtMs <= HpDropWindowMs
+            && last > current)
+        {
+            drop = last - current;
+        }
+        _lastHpPercent = current;
+        _lastHpAtMs = now;
+        _lastHpDropPercent = drop;
+        return drop;
+    }
+
+    // 自保链让路判定（GCD 通道）：用与 oGCD 蓄势链完全相同的自保规则口径评估，命中即说明本帧 oGCD 通道会交出自保技能。
+    private bool ShouldYieldToSelfSave(ICombatFrame frame, ICallbackContext context)
+    {
+        var hpPercent = FrameQuery.HpPercent(frame.Player);
+        var ctx = new SamuraiPvpOgcdContext(
+            frame,
+            context,
+            target: null,
+            distance: null,
+            hpPercent: hpPercent,
+            targetHpPercent: 100,
+            nearbyEnemies: SamuraiPvpTargeting.CountNearbyEnemies(frame, SamuraiPvpTargeting.NearbyEnemyRadius),
+            recentHpDropPercent: TrackHpDrop(frame, hpPercent),
+            hasEcho: false,
+            hasTendoProc: false,
+            hasMeikyoFinisherPending: false,
+            hasZanshinProc: false,
+            hasChitenBuff: false,
+            chitenHold: false,
+            leapingPaused: false,
+            leapingKillCount: 1,
+            leapingSafetyStop: false,
+            lastLeapingAtMs: _lastLeapingAtMs,
+            smiteTarget: null,
+            smiteDistance: null,
+            hasPurifyableDebuff: SamuraiPvpTargeting.HasPurifyableDebuff(frame),
+            useRoleActionContainer: false);
+        return SamuraiPvpOgcdRules.TryEvaluateSelfSave(in ctx, out _, out _);
+    }
+
+    // 撤销当前地天蓄势窗口：本轮计时清空，自保技能交完且条件仍满足时重新开启新一轮蓄势。
+    private void RevokeChitenHold()
+    {
+        _chitenHoldStartMs = long.MinValue;
+        _chitenHoldConsumed = false;
+    }
+
+    // 地天诊断（节流）：附近有处于地天的敌方武士时记录一次，确认帧里能读到 1240 以及规则是否确实停手/换目标。
+    private void DiagnoseChiten(ICombatFrame frame, string? matchedRuleId, in ResolverResult result)
+    {
+        if (_log is null)
+            return;
+        var now = frame.Header.SampledAtMs;
+        if (_lastChitenDiagAtMs != long.MinValue && now - _lastChitenDiagAtMs < SmiteDiagIntervalMs)
+            return;
+        var currentId = frame.CurrentTarget.ObjectId ?? 0;
+        foreach (ref readonly var entity in frame.Entities.Span)
+        {
+            if (!SamuraiPvpTargeting.IsEnemyPlayer(frame, entity))
+                continue;
+            if (SamuraiPvpTargeting.HitboxDistance(frame, entity) is not { } distance
+                || distance > SamuraiPvpTargeting.SotenRange)
+            {
+                continue;
+            }
+            if (!SamuraiPvpTargeting.IsUnderChiten(frame, entity.ObjectId))
+                continue;
+            _lastChitenDiagAtMs = now;
+            _log.Info(
+                $"SamuraiPvp chiten diag: enemy={entity.ObjectId} dist={distance:0.0} current={currentId} "
+                + $"currentChiten={SamuraiPvpTargeting.IsUnderChiten(frame, currentId)} "
+                + $"rule={matchedRuleId ?? "none"} outcome={result.Outcome}");
+            return;
+        }
+    }
+
+    /// <summary>
+    /// 地天蓄势停手判定（GCD/oGCD 通道共用，结果与计时按帧维护）：
+    /// 开关开启、自动斩铁剑未暂停、斩铁剑本身就绪、自身处于地天反击姿态、且 20 米内已有我方崩破时，
+    /// 在 ChitenHoldMaxMs 内暂停 GCD 连击并让输出型 oGCD 让路，给斩铁剑留出可随时插队的空闲窗口，
+    /// 同时让地天反击继续给更多敌人挂崩破。窗口可被自保链撤销（见 <see cref="ShouldYieldToSelfSave"/>），
+    /// 斩铁剑释放或崩破/地天消失后重新具备蓄势资格。
+    /// </summary>
+    private bool ShouldChitenHold(ICombatFrame frame, ICallbackContext context)
+    {
+        if (!SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.AutoChitenLeapingHold, true))
+        {
+            _chitenHoldStartMs = long.MinValue;
+            return false;
+        }
+        // 斩铁剑关闭/暂停时停手没有意义；斩铁剑未就绪（槽未满/不可用）也不停，避免空等。
+        if (!SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.AutoLeapingLb, true)
+            || _leapingLbPaused
+            || SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingPause, false)
+            || !ReadyEnemy(frame, Leaping, out _))
+        {
+            _chitenHoldStartMs = long.MinValue;
+            return false;
+        }
+        // 地天反击姿态 + 范围内已有我方崩破，是"攒崩破再一刀"的场景。
+        if (!SamuraiPvpTargeting.HasSelfStatus(frame, ChitenStatusId)
+            || SamuraiPvpTargeting.CountOurMarksInLeapingRange(frame) <= 0)
+        {
+            _chitenHoldStartMs = long.MinValue;
+            return false;
+        }
+
+        var now = frame.Header.SampledAtMs;
+        if (_chitenHoldStartMs == long.MinValue)
+        {
+            // 首次满足条件：开启本轮蓄势窗口，抓住这一帧开始停手。
+            _chitenHoldStartMs = now;
+            _chitenHoldConsumed = false;
+            return true;
+        }
+        if (_chitenHoldConsumed || now - _chitenHoldStartMs >= ChitenHoldMaxMs)
+        {
+            // 窗口到点：本轮只放行一次，直到地天/崩破/斩铁剑就绪断开后才允许下一轮，
+            // 避免周期性"停一帧打一帧"的振荡，也不会永久停手。
+            _chitenHoldConsumed = true;
+            return false;
+        }
+        return true;
+    }
+
+    // 斩铁剑最高优先级评估（GCD 通道复用 oGCD 规则）：只填斩铁剑判定所需的字段，其余保持默认。
+    private ResolverResult EvaluateLeapingPriority(
+        ICombatFrame frame,
+        IResolverContext context,
+        out string? matchedRuleId)
+    {
+        matchedRuleId = null;
+        var leapingPaused = _leapingLbPaused
+            || SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingPause, false);
+        var killCount = Math.Clamp(
+            SettingQuery.ReadIntOrDefault(context, SamuraiPvpSettings.LeapingKillCount, 1), 1, 5);
+        var safetyStop = SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingSafetyStop, true);
+        var ctx = new SamuraiPvpOgcdContext(
+            frame,
+            context,
+            target: null,
+            distance: null,
+            hpPercent: null,
+            targetHpPercent: 100,
+            nearbyEnemies: 0,
+            recentHpDropPercent: 0,
+            hasEcho: false,
+            hasTendoProc: false,
+            hasMeikyoFinisherPending: false,
+            hasZanshinProc: false,
+            hasChitenBuff: false,
+            chitenHold: false,
+            leapingPaused: leapingPaused,
+            leapingKillCount: killCount,
+            leapingSafetyStop: safetyStop,
+            lastLeapingAtMs: _lastLeapingAtMs,
+            smiteTarget: null,
+            smiteDistance: null,
+            hasPurifyableDebuff: false,
+            useRoleActionContainer: false);
+        var result = SamuraiPvpOgcdRules.EvaluateLeapingLb(in ctx);
+        if (result.Outcome != ResolverOutcome.Execute)
+            return ResolverResult.NoDecision;
+        matchedRuleId = SamuraiPvpOgcdRules.RuleLeapingLb;
+        _lastLeapingAtMs = frame.Header.SampledAtMs;
+        return result;
+    }
+
+    // 斩铁剑诊断（节流）：存在带我方崩破的候选目标却未斩时，记录候选斩杀数/阈值/锁与当前窗口。
+    private void DiagnoseLeaping(
+        ICombatFrame frame,
+        in SamuraiPvpOgcdContext ctx,
+        string? matchedRuleId,
+        in ResolverResult result)
+    {
+        if (_log is null)
+            return;
+        if (result.Outcome == ResolverOutcome.Execute
+            && string.Equals(matchedRuleId, SamuraiPvpOgcdRules.RuleLeapingLb, StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (SelectLeapingTarget(frame) is not { } candidate)
+            return;
+        var now = frame.Header.SampledAtMs;
+        if (_lastLeapingDiagAtMs != long.MinValue && now - _lastLeapingDiagAtMs < SmiteDiagIntervalMs)
+            return;
+        _lastLeapingDiagAtMs = now;
+        var window = frame.ExecutionWindow;
+        var lockElapsed = ctx.LastLeapingAtMs == long.MinValue ? -1 : now - ctx.LastLeapingAtMs;
+        _log.Info(
+            $"SamuraiPvp leaping diag: target={candidate.Target.ObjectId} hp={candidate.TargetHpPercent}% "
+            + $"cut={candidate.CutPercent}% finisher={candidate.FinisherKill} kills={candidate.KillCount} "
+            + $"need={ctx.LeapingKillCount} paused={ctx.LeapingPaused} hold={ctx.ChitenHold} "
+            + $"marks={SamuraiPvpTargeting.CountOurMarksInLeapingRange(frame)} lockElapsed={lockElapsed} "
+            + $"window[remain={window.GcdRemainingMs} gcd={window.CanSubmitGcd} ogcd={window.CanSubmitOgcd} "
+            + $"idle={window.CanSubmitIdleOgcd} weaves={window.WeavesThatFit}] "
+            + $"rule={matchedRuleId ?? "none"} outcome={result.Outcome}");
+    }
+
+    // 猛击诊断（节流）：确认是"没有 ≤25% 的 10 米内目标"还是"职能没选猛击/容器状态不对"。
+    private void DiagnoseSmite(
+        ICombatFrame frame,
+        in SamuraiPvpOgcdContext ctx,
+        (EntitySnapshot Target, float Distance)? smite,
+        string? matchedRuleId,
+        in ResolverResult result)
+    {
+        if (_log is null)
+            return;
+        var now = frame.Header.SampledAtMs;
+
+        // 只要 12 米内有生命 ≤50% 的敌人就节流记录一次：能看到候选、目标筛选与容器快照的真实状态。
+        var lowHp = 101;
+        var lowDistance = float.MaxValue;
+        foreach (ref readonly var entity in frame.Entities.Span)
+        {
+            if (!SamuraiPvpTargeting.IsEnemyPlayer(frame, entity))
+                continue;
+            if (SamuraiPvpTargeting.HitboxDistance(frame, entity) is not { } distance
+                || distance > SmiteDiagEnemyRange)
+            {
+                continue;
+            }
+            var hp = FrameQuery.HpPercent(entity) ?? 100;
+            if (hp <= 50 && hp < lowHp)
+            {
+                lowHp = hp;
+                lowDistance = distance;
+            }
+        }
+
+        if (smite is { } candidate && (now - _lastSmiteDiagAtMs >= SmiteDiagIntervalMs || _lastSmiteDiagAtMs == long.MinValue))
+        {
+            _lastSmiteDiagAtMs = now;
+            var targetHp = FrameQuery.HpPercent(candidate.Target) ?? -1;
+            _log.Info(
+                $"SamuraiPvp smite diag: target={candidate.Target.ObjectId} hp={targetHp}% dist={candidate.Distance:0.0} "
+                + $"current={ctx.Frame.CurrentTarget.ObjectId ?? 0} role={RoleSelectionStatus(ctx.Frame)} "
+                + $"auto={SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoSmite, true)} "
+                + $"useContainer={ctx.UseRoleActionContainer} "
+                + $"container={DescribeAction(ctx.Frame, RoleActionContainer.Key)} "
+                + $"smite={DescribeAction(ctx.Frame, Smite.Key)} "
+                + $"rule={matchedRuleId ?? "none"} outcome={result.Outcome}");
+            return;
+        }
+
+        if (lowHp <= 50 && (now - _lastSmiteDiagAtMs >= SmiteDiagIntervalMs || _lastSmiteDiagAtMs == long.MinValue))
+        {
+            _lastSmiteDiagAtMs = now;
+            _log.Info(
+                $"SamuraiPvp smite none: lowEnemyHp={lowHp}% dist={lowDistance:0.0} "
+                + $"current={ctx.Frame.CurrentTarget.ObjectId ?? 0} role={RoleSelectionStatus(ctx.Frame)} "
+                + $"auto={SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoSmite, true)} "
+                + $"useContainer={ctx.UseRoleActionContainer} "
+                + $"container={DescribeAction(ctx.Frame, RoleActionContainer.Key)} "
+                + $"smite={DescribeAction(ctx.Frame, Smite.Key)} "
+                + $"rule={matchedRuleId ?? "none"} outcome={result.Outcome}");
+        }
+    }
+
+    // 防御诊断（节流）：进入压力状态（生命 ≤85% 或身边有敌人）后每秒记录一次保命技能的真实就绪快照，
+    // 用于区分"阈值没触发"与"技能在 CD/不可用/资源不足"，避免再次出现整场无保命动作却无从定位。
+    private void DiagnoseDefense(
+        ICombatFrame frame,
+        in SamuraiPvpOgcdContext ctx,
+        string? matchedRuleId,
+        in ResolverResult result)
+    {
+        if (_log is null)
+            return;
+        if (ctx.HpPercent is not { } hp)
+            return;
+        if (hp > 85 && ctx.NearbyEnemies == 0)
+            return;
+        var now = frame.Header.SampledAtMs;
+        if (_lastDefenseDiagAtMs != long.MinValue && now - _lastDefenseDiagAtMs < DefenseDiagIntervalMs)
+            return;
+        _lastDefenseDiagAtMs = now;
+        _log.Info(
+            $"SamuraiPvp defense diag: hp={hp}% drop={ctx.RecentHpDropPercent} nearby={ctx.NearbyEnemies} "
+            + $"rule={matchedRuleId ?? "none"} outcome={result.Outcome} "
+            + $"selfHeal={DescribeAction(frame, SelfHeal.Key)} guard={DescribeAction(frame, Guard.Key)} "
+            + $"guardAlt={DescribeAction(frame, GuardAlt.Key)} elixir={DescribeAction(frame, HiElixir.Key)} "
+            + $"purify={DescribeAction(frame, Purify.Key)} chiten={DescribeAction(frame, Chiten.Key)}");
+    }
+
+    private static string DescribeAction(ICombatFrame frame, ActionCatalogKey key)
+    {
+        var state = FrameQuery.Action(frame, key);
+        return state is not { } s
+            ? "missing"
+            : $"[resolved={s.ResolvedId?.ToString() ?? "null"},unlocked={s.IsUnlocked?.ToString() ?? "null"},"
+                + $"usable={s.IsUsable?.ToString() ?? "null"},offcd={s.IsOffCooldown?.ToString() ?? "null"},"
+                + $"res={s.IsResourceSufficient?.ToString() ?? "null"},cd={s.CooldownRemainingMs?.ToString() ?? "null"}]";
+    }
+
+    /// <summary>
+    /// 脱战队列（Pull 通道）：宿主在脱战且非 PvE 主动开怪时只运行 Pull 队列，Ogcd 队列不会执行。
+    /// PvP 区域脱战时只维持自动冲刺（29057），不主动攻击附近敌人；进战后交由常规 Ogcd 队列处理。
+    /// </summary>
+    public ResolverResult Pull(ICombatFrame frame, IResolverContext context, out string? matchedRuleId)
+    {
+        matchedRuleId = null;
+        if (!SamuraiPvpTargeting.IsPvpSamurai(frame)
+            || SamuraiPvpTargeting.InPvpCombat(frame)
+            || IsDefensiveHold(frame))
+        {
+            return ResolverResult.NoDecision;
+        }
+        return SamuraiPvpOgcdRules.EvaluateSprintOnly(frame, context, out matchedRuleId);
+    }
+
+    /// <summary>防御状态或军用圣灵药读条期间暂停所有输出，避免发动其它技能解除防御/打断读条。</summary>
+    private static bool IsDefensiveHold(ICombatFrame frame) =>
+        SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.GuardStatusId)
+        || (frame.Player.IsCasting == true
+            && frame.Player.CastActionId == SamuraiPvpActions.HiElixirId);
+
+    /// <summary>自身目标动作是否就绪（与宿主 ValidateLive 一致：要求 IsUsable 且非 AoE 禁用）。</summary>
+    internal static bool Ready(ICombatFrame frame, in ActionCatalogEntry entry, out uint resolvedId)
+    {
+        resolvedId = FrameQuery.Action(frame, entry.Key)?.ResolvedId ?? 0;
+        return ActionReadyQuery.IsReady(frame, entry);
+    }
+
+    /// <summary>自身目标动作是否就绪。</summary>
+    internal static bool ReadySelf(ICombatFrame frame, in ActionCatalogEntry entry) =>
+        Ready(frame, entry, out _);
+
+    /// <summary>
+    /// 玩家目标动作是否就绪：按显式目标口径判定，不依赖"当前选中目标恰好是目标"的 IsUsable。
+    /// 意图可指向非当前选中的敌方玩家，真实目标的可打性由宿主提交时的原生 IsReadyOnTarget + CheckActionRange 复核。
+    /// 但宽松口径（已过冷却且资源足够）在两种场景下与原生接受条件不一致，必须收紧为 IsUsable：
+    /// 1. 自身被眩晕/沉默/睡眠/冻结：原生全部不可用而 IsOffCooldown 仍为真，会每帧提交被拒并拖死 GCD 通道；
+    /// 2. GCD 技能的宿主排队窗（GCD 剩余 1–500ms）：原生队列要剩余 ≤450ms 才接纳，451–500ms 段
+    ///    IsUsable=false，宽松口径却报就绪，提交即被宿主 ActionUnavailable。
+    /// </summary>
+    internal static bool ReadyEnemy(ICombatFrame frame, in ActionCatalogEntry entry, out uint resolvedId)
+    {
+        resolvedId = FrameQuery.Action(frame, entry.Key)?.ResolvedId ?? 0;
+        if (!FrameQuery.ActionReadyForExplicitTarget(frame, entry.Key))
+            return false;
+        if (IsPlayerActionLocked(frame))
+            return false;
+        if (entry.Kind == ActionKind.Gcd && InGcdQueueSlack(frame, entry))
+            return false;
+        return !frame.AoeDisabled || !entry.HasOffensiveAoe(resolvedId);
+    }
+
+    // 宿主排队窗内（可提交 GCD 且 GCD 尚未转好）原生队列未必已开（≤450ms），以 IsUsable 为准。
+    private static bool InGcdQueueSlack(ICombatFrame frame, in ActionCatalogEntry entry)
+    {
+        var window = frame.ExecutionWindow;
+        return window.CanSubmitGcd
+            && window.GcdRemainingMs is > 0
+            && FrameQuery.Action(frame, entry.Key)?.IsUsable != true;
+    }
+
+    /// <summary>对指定敌方玩家目标检查动作就绪、射程与可达性。</summary>
+    internal static bool ReadyHostile(
+        ICombatFrame frame,
+        in ActionCatalogEntry entry,
+        in EntitySnapshot target,
+        float? distance,
+        float range,
+        out uint resolvedId)
+    {
+        if (!ReadyEnemy(frame, entry, out resolvedId))
+            return false;
+        if (distance is not { } d || d > range)
+            return false;
+        return TargetQuery.CanReach(frame, entry.Key, target.ObjectId, d <= range);
+    }
+
+    internal static ActionTarget TargetOf(in EntitySnapshot target) => ActionTarget.ForObjectId(target.ObjectId);
+
+    internal static ResolverResult GcdOnTarget(in ActionCatalogEntry entry, in EntitySnapshot target) =>
+        IntentBuild.Gcd(entry.Key, TargetOf(target));
+
+    internal static ResolverResult GcdSelf(in ActionCatalogEntry entry) =>
+        IntentBuild.Gcd(entry.Key, ActionTarget.Self);
+
+    internal static ResolverResult OgcdOnTarget(in ActionCatalogEntry entry, in EntitySnapshot target) =>
+        IntentBuild.Ogcd(entry.Key, target: TargetOf(target));
+
+    internal static ResolverResult OgcdSelf(in ActionCatalogEntry entry) =>
+        IntentBuild.Ogcd(entry.Key, target: ActionTarget.Self);
+
+    // 允许在 GCD 空闲窗口（GCD 剩余 0、无在途动作）直接插出的能力技：保命链与补刀不能因为
+    // 上一周期的插槽已耗尽（或 GCD 通道让路）而永远排不进来。
+    internal static ResolverResult OgcdSelfIdle(in ActionCatalogEntry entry) =>
+        ResolverResult.Execute(OgcdSelf(entry).Intent with { AllowIdleOgcd = true });
+
+    internal static ResolverResult OgcdOnTargetIdle(in ActionCatalogEntry entry, in EntitySnapshot target) =>
+        ResolverResult.Execute(OgcdOnTarget(entry, target).Intent with { AllowIdleOgcd = true });
+}

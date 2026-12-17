@@ -26,9 +26,10 @@ internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeReco
     private readonly OnlineDataListView _tankActions = new(gameData.GetActionName);
     private readonly OnlineDataListView _invincibleStatuses = new(gameData.GetStatusName, showStatuses: true);
     private readonly NoCastingStatusListView _noCastingStatuses = new(gameData.GetStatusName);
+    private readonly OnlineDataListView _pvpStatuses = new(gameData.GetStatusName, showStatuses: true);
     private readonly OnlineDataListView _recordedActions = new(gameData.GetActionName);
     private bool _showTankActions;
-    private bool _showNoCastingStatuses;
+    private int _statusSource;
     private ImmutableHashSet<string>? _shownVfxPaths;
     private string[] _sortedVfxPaths = [];
     private string _vfxFilter = string.Empty;
@@ -84,19 +85,52 @@ internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeReco
 
     private void DrawStatuses()
     {
-        var invincible = App.Loc("online_data.invincible_status"); // 无敌状态
-        var noCasting = App.Loc("online_data.no_casting_status"); // 停手状态
-        _showNoCastingStatuses = DrawSourcePicker("##OnlineStatusSource", invincible, noCasting, _showNoCastingStatuses);
+        string[] labels =
+        [
+            App.Loc("online_data.invincible_status"), // 无敌状态
+            App.Loc("online_data.no_casting_status"), // 停手状态
+            App.Loc("online_data.pvp_status") // PvP 状态
+        ];
+        _statusSource = DrawSourcePicker("##OnlineStatusSource", labels, _statusSource);
 
-        if (_showNoCastingStatuses)
+        switch (_statusSource)
         {
-            var snapshot = dataCenter.NoCastingStatusSnapshot;
-            DrawResourceHeader(AeAssistResourcesPageRoot, OnlineDataCenter.NoCastingStatusFile, snapshot);
-            if (snapshot.Data is { } table)
-                _noCastingStatuses.Draw(OnlineDataCenter.NoCastingStatusFile, table);
+            case 1:
+            {
+                var snapshot = dataCenter.NoCastingStatusSnapshot;
+                DrawResourceHeader(AeAssistResourcesPageRoot, OnlineDataCenter.NoCastingStatusFile, snapshot);
+                if (snapshot.Data is { } table)
+                    _noCastingStatuses.Draw(OnlineDataCenter.NoCastingStatusFile, table);
+                break;
+            }
+            case 2:
+                DrawBuiltinPvpStatuses();
+                break;
+            default:
+                DrawOnlineList(OnlineDataCenter.InvincibleStatusFile, dataCenter.InvincibleStatusSnapshot, _invincibleStatuses);
+                break;
         }
-        else
-            DrawOnlineList(OnlineDataCenter.InvincibleStatusFile, dataCenter.InvincibleStatusSnapshot, _invincibleStatuses);
+    }
+
+    // 内置名单不联网同步：只显示来源标记，不提供 GitHub 链接与刷新按钮。
+    private void DrawBuiltinPvpStatuses()
+    {
+        StatusBadge.Info(App.Loc("online_data.builtin_status")); // 内置名单
+        _pvpStatuses.Draw("BuiltinPvpStatus", dataCenter.PvpStatus);
+    }
+
+    private static int DrawSourcePicker(string id, string[] options, int selected)
+    {
+        UiLayout.Width(160, () =>
+        {
+            UiSelect.Combo(id, options[selected], () =>
+            {
+                for (var i = 0; i < options.Length; i++)
+                    if (UiSelect.Selectable(options[i], i == selected))
+                        selected = i;
+            });
+        });
+        return selected;
     }
 
     private static bool DrawSourcePicker(string id, string first, string second, bool useSecond)

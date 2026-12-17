@@ -20,6 +20,15 @@ public sealed class OnlineDataCenter(IDalamudPluginInterface pluginInterface) : 
     internal const string TankDeathSentenceFile = "TankDeathSentence.json";
     internal const string InvincibleStatusFile = "InvincibleStatus.json";
     internal const string NoCastingStatusFile = "NoCastingStatus.json";
+    // PvP 减伤、护盾、免控与无敌状态。名单内置在 Core 中，仅本地查看，不走在线同步。
+    internal static ImmutableHashSet<uint> BuiltinPvpStatus { get; } =
+    [
+        394, 895, 1240, 1241, 1302, 1303, 1308, 1320, 1415, 1452, 1978, 2011, 2052, 2178, 2282, 2861,
+        2865, 2869, 2870, 3026, 3031, 3037, 3039, 3047, 3048, 3049, 3050, 3052, 3054, 3086, 3087, 3088,
+        3093, 3096, 3097, 3098, 3100, 3109, 3110, 3111, 3118, 3119, 3143, 3156, 3162, 3164, 3173, 3180,
+        3181, 3186, 3188, 3199, 3200, 3210, 3221, 3224, 3234, 3235, 3236, 3248, 3673, 3686, 3687, 4096,
+        4097, 4114, 4115, 4117, 4294, 4295, 4304, 4316, 4320, 4330, 4477, 4479, 4481, 5531
+    ];
     internal const string MultiHitSharedVfxFile = "MultiHitSharedVfx.json";
     internal const string SharedDamageVfxFile = "SharedDamageVfx.json";
     internal const string SpreadDamageVfxFile = "SpreadDamageVfx.json";
@@ -56,6 +65,9 @@ public sealed class OnlineDataCenter(IDalamudPluginInterface pluginInterface) : 
 
     /// <summary>要求本地玩家停手的状态 ID。尚无有效在线名单或缓存时为 null。</summary>
     public IReadOnlySet<uint>? NoCastingStatus => _noCastingStatus.Current?.StatusIds;
+
+    /// <summary>PvP 减伤、护盾、免控与无敌状态 ID。内置在 Core 中，不联网同步。</summary>
+    public IReadOnlySet<uint> PvpStatus => BuiltinPvpStatus;
 
     internal OnlineResourceSnapshot<ImmutableHashSet<uint>> AoeActionsSnapshot => _aoeActions.Snapshot;
     internal OnlineResourceSnapshot<ImmutableHashSet<uint>> TankDeathSentenceSnapshot => _tankDeathSentence.Snapshot;

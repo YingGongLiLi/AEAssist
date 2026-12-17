@@ -1,0 +1,151 @@
+using AEAssist4.ACR.Common;
+using AEAssist4.CombatRoutine.Contracts;
+using static AEAssist.ACR.SamuraiPvpAI.SamuraiPvpActions;
+using static AEAssist.ACR.SamuraiPvpAI.SamuraiPvpPolicy;
+using static AEAssist.ACR.SamuraiPvpAI.SamuraiPvpTargeting;
+
+namespace AEAssist.ACR.SamuraiPvpAI;
+
+/// <summary>武士 PvP GCD 优先级规则：天道回返/雪月花、奥义斩浪、回天三式与雪风连击。</summary>
+internal static class SamuraiPvpGcdRules
+{
+    internal const string RuleChitenHold = "sam.pvp.gcd.chiten-hold";
+    internal const string RuleSelfSaveYield = "sam.pvp.gcd.self-save-yield";
+    internal const string RuleKaeshi = "sam.pvp.gcd.kaeshi";
+    internal const string RuleStunOgi = "sam.pvp.gcd.stun-oginamikiri";
+    internal const string RuleOgi = "sam.pvp.gcd.oginamikiri";
+    internal const string RuleEcho = "sam.pvp.gcd.echo-combo";
+    internal const string RuleCombo = "sam.pvp.gcd.yukikaze-combo";
+
+    internal static readonly PriorityRule<SamuraiPvpGcdContext>[] Rules =
+    [
+        new(RuleKaeshi, Kaeshi),
+        new(RuleStunOgi, StunOgiFollowUp),
+        new(RuleOgi, OgiNamikiriStrike),
+        new(RuleEcho, EchoCombo),
+        new(RuleCombo, YukikazeCombo),
+    ];
+
+    internal static ResolverResult Evaluate(in SamuraiPvpGcdContext ctx, out string? matchedRuleId) =>
+        PriorityChain.Evaluate(Rules, in ctx, out matchedRuleId);
+
+    // 明镜止水预备：先打天道雪月花（41454），随后接天道回返雪月花（41455）。
+    private static ResolverResult Kaeshi(in SamuraiPvpGcdContext ctx)
+    {
+        if (ctx.Target is not { } target
+            || ctx.Distance is not { } distance
+            || distance > OgiRange)
+        {
+            return ResolverResult.NoDecision;
+        }
+
+        if (ctx.HasTendoProc)
+        {
+            // 天道雪月花（41454）需读条：移动中、宿主暂缓读条或刚被打断的退避期内不提交。
+            // 否则会被 Movement/受控取消 → ready=False/suppressed → 每帧重试，形成死循环卡住动画锁与窗口。
+            if (ctx.CastBackoff || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)
+                return ResolverResult.NoDecision;
+            return ReadyHostile(ctx.Frame, MeikyoFinisher, target, distance, OgiRange, out _)
+                ? GcdOnTarget(MeikyoFinisher, target)
+                : ResolverResult.NoDecision;
+        }
+
+        if (ctx.FinisherRecentlyUsed
+            && ReadyHostile(ctx.Frame, MeikyoKaeshi, target, distance, OgiRange, out _))
+        {
+            return GcdOnTarget(MeikyoKaeshi, target);
+        }
+
+        return ResolverResult.NoDecision;
+    }
+
+    // 刀背击打命中后（目标处于我方眩晕窗口）：若奥义斩浪可用则立刻读条追加，2 秒眩晕正好覆盖 1.5 秒读条。
+    private static ResolverResult StunOgiFollowUp(in SamuraiPvpGcdContext ctx)
+    {
+        if (!ctx.TargetStunnedByUs)
+            return ResolverResult.NoDecision;
+        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoOgiNamikiri, true))
+            return ResolverResult.NoDecision;
+        return OgiStrike(in ctx);
+    }
+
+    // 奥义斩浪（16 秒冷却）：29530 需 1.5 秒读条，移动时暂缓；回返斩浪 29531 可立即打出。
+    private static ResolverResult OgiNamikiriStrike(in SamuraiPvpGcdContext ctx)
+    {
+        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoOgiNamikiri, true))
+            return ResolverResult.NoDecision;
+        return OgiStrike(in ctx);
+    }
+
+    private static ResolverResult OgiStrike(in SamuraiPvpGcdContext ctx)
+    {
+        // 奥义斩浪是 8 米扇形 AoE：周围有处于地天的敌方武士时停手，改用单体连击。
+        if (ctx.HasNearbyChitenEnemy)
+            return ResolverResult.NoDecision;
+        if (ctx.Target is not { } target
+            || ctx.Distance is not { } distance
+            || distance > OgiRange)
+        {
+            return ResolverResult.NoDecision;
+        }
+
+        if (!ReadyEnemy(ctx.Frame, OgiNamikiri, out var resolved))
+            return ResolverResult.NoDecision;
+        if (resolved == OgiNamikiriId
+            && (ctx.CastBackoff || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts))
+        {
+            return ResolverResult.NoDecision;
+        }
+        if (!TargetQuery.CanReach(ctx.Frame, OgiNamikiri.Key, target.ObjectId, distance <= OgiRange))
+            return ResolverResult.NoDecision;
+
+        return GcdOnTarget(OgiNamikiri, target);
+    }
+
+    // 回天（3201）：雪风→冰雪、月光→满月、花车→樱花，均以自身 6 米范围结算。
+    private static ResolverResult EchoCombo(in SamuraiPvpGcdContext ctx)
+    {
+        // 回天三式（冰雪/满月/樱花）以自身 6 米范围结算：周围有处于地天的敌方武士时不用 AoE。
+        if (ctx.HasNearbyChitenEnemy)
+            return ResolverResult.NoDecision;
+        if (!ctx.HasEcho)
+            return ResolverResult.NoDecision;
+        if (ctx.Target is not { } target
+            || ctx.Distance is not { } distance
+            || distance > ProcRange)
+        {
+            return ResolverResult.NoDecision;
+        }
+
+        var entry = ctx.ComboStage switch
+        {
+            1 => Mangetsu,
+            2 => Ouka,
+            _ => Hyosetsu,
+        };
+        return ReadySelf(ctx.Frame, entry)
+            ? GcdSelf(entry)
+            : ResolverResult.NoDecision;
+    }
+
+    // 无回天时的单体连击：雪风（29523）→ 月光（29524）→ 花车（29525）。
+    private static ResolverResult YukikazeCombo(in SamuraiPvpGcdContext ctx)
+    {
+        if (ctx.Target is not { } target
+            || ctx.Distance is not { } distance
+            || distance > MeleeRange)
+        {
+            return ResolverResult.NoDecision;
+        }
+
+        var entry = ctx.ComboStage switch
+        {
+            1 => Gekko,
+            2 => Kasha,
+            _ => Yukikaze,
+        };
+        return ReadyHostile(ctx.Frame, entry, target, distance, MeleeRange, out _)
+            ? GcdOnTarget(entry, target)
+            : ResolverResult.NoDecision;
+    }
+}

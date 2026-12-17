@@ -4,7 +4,8 @@ Debug 构建始终直接加载本地 Core。Release 构建启用自动更新时�
 
 ## 主界面版本号
 
-- Core 在构建时基于仓库根的 `version.json`（及可选 `AEAssistReleaseBump` / `AEAssistReleaseVersion`）推导目标版本并写入 `AssemblyInformationalVersion`，构建日期写入 `BuildDate`。发布脚本指定 `-VersionFile` 时，构建和打包使用同一份版本文件。Loader 仍独立维护自己的程序集版本。
+- Core 在构建时基于仓库根的 `version.json`（及可选 `AEAssistReleaseVersion`）推导目标版本并写入 `AssemblyInformationalVersion`，构建日期写入 `BuildDate`。发布脚本指定 `-VersionFile` 时，构建和打包使用同一份版本文件。Loader 仍独立维护自己的程序集版本。
+- 本地构建（未传 `AEAssistReleaseVersion`）不自行递增版本号：直接采用 `version.json` 的已发布版本，Core 展示为 `<版本>-pvp`（如 `1.0.8-pvp`，`-pvp` 只保留在展示文本，版本比较与更新日志取数字部分）；Loader 的发布版本元数据同样取该数字版本。发布构建（传 `AEAssistReleaseVersion`）仍使用显式纯 `x.y.z`。
 - Debug 显示构建版本和 `Debug` 标识。Release 在线加载优先显示实际安装的版本；直接加载本地内容或回滚后，只有运行目录和 Core 的 SHA-256 匹配安装记录时才采用记录中的版本。无匹配记录、旧 Loader 或模拟器使用 Core 自带的构建版本。构建日期不受下载和解压时间影响。
 
 ## 主窗口更新日志

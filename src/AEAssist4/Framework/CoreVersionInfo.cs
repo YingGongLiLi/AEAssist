@@ -15,7 +15,14 @@ internal sealed record CoreVersionInfo(string DisplayText, string VersionNumber,
 #else
         const bool debug = false;
 #endif
-        return new(Format(build, releaseVersion, debug, date), Resolve(build, releaseVersion, debug), debug);
+        return new(Format(build, releaseVersion, debug, date), Numeric(Resolve(build, releaseVersion, debug)), debug);
+    }
+
+    // 本地 pvp 构建形如 1.0.8-pvp：展示保留后缀，版本比较与更新日志只取数字部分。
+    internal static string Numeric(string version)
+    {
+        var suffix = version.IndexOf('-');
+        return suffix > 0 ? version[..suffix] : version;
     }
 
     private static string Resolve(string build, string? releaseVersion, bool debug)

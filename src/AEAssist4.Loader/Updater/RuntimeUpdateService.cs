@@ -51,6 +51,7 @@ internal sealed class RuntimeUpdateService : IDisposable
     private long _activeOperationId;
     private long _cancelledOperationId;
     private long _completedOperationId;
+    private int _pvpHourlyLoopStarted;
     private volatile bool _disposed;
     private bool _coreAppliedInSession;
     private UpdateVersionCatalog? _catalog;
@@ -767,6 +768,7 @@ internal sealed class RuntimeUpdateService : IDisposable
         var layout = ResolveLayout();
         _updateLog.Info("Version selection is disabled; loading the installed content.");
         await RunPvpAutoMergeAsync(layout, cancellationToken).ConfigureAwait(false);
+        StartPvpHourlyLoop(layout);
         if (_disposed || Volatile.Read(ref _activeOperationId) != opId)
             return;
         cancellationToken.ThrowIfCancellationRequested();
@@ -776,6 +778,35 @@ internal sealed class RuntimeUpdateService : IDisposable
         var localVersion = ResolveInstalledVersion(_stateStore.Load(), layout);
 #endif
         Complete(opId, new UpdateOutcome(false, layout.RuntimeRoot, localVersion, Localization.Get("updater.disabled")));
+    }
+
+    // 只在本次游戏会话（插件加载后）期间每小时检查一次上游更新：
+    // 不常驻后台、不随开机启动；游戏退出或插件卸载后 _shutdown 取消该循环。
+    private void StartPvpHourlyLoop(RuntimeLayoutSnapshot layout)
+    {
+        if (_disposed || Interlocked.Exchange(ref _pvpHourlyLoopStarted, 1) != 0)
+            return;
+
+        var token = _shutdown.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    await Task.Delay(TimeSpan.FromHours(1), token).ConfigureAwait(false);
+                    await RunPvpAutoMergeAsync(layout, token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // 插件卸载或游戏退出。
+            }
+            catch (Exception ex)
+            {
+                _updateLog.Warn("PvP hourly loop error: " + ex.Message);
+            }
+        }, token);
     }
 
     // 本地模式加载 Core 前先跑一次 PvP 分支的 git 自动合并与增量构建：

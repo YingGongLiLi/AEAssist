@@ -66,6 +66,11 @@ public readonly record struct PlayerSnapshot(
     public JobRole? Role { get; init; }
     /// <summary>碰撞箱半径（雅尔姆）。</summary>
     public float? HitboxRadiusYalms { get; init; }
+    /// <summary>
+    /// 是否处于封锁技能发动的受控状态（眩晕/沉默/睡眠/冻结）。
+    /// 仅 PvP 区域由宿主计算；null 表示非 PvP 或未提供，PvE 逻辑不受影响。
+    /// </summary>
+    public bool? IsActionLocked { get; init; }
     /// <summary>当前连击状态；null 表示不可读，空快照表示无连击。</summary>
     public ComboSnapshot? Combo { get; init; }
 }

@@ -16,8 +16,9 @@ internal struct HotbarPressSequence
     private uint _lastPulsedAction;
     private long _nextPulseMs;
 
-    internal static bool InQueueWindow(float gcdRemainingMs)
-        => gcdRemainingMs is > 0 and <= CombatScheduler.ActionQueueWindowMs;
+    internal static bool InQueueWindow(float gcdRemainingMs, bool isPvp = false)
+        => gcdRemainingMs is > 0 and <= CombatScheduler.ActionQueueWindowMs
+            && (!isPvp || gcdRemainingMs <= CombatScheduler.PvpActionQueueWindowMs);
 
     internal void Track(ActionQueueRead? before, ActionQueueRead? after, uint actionId, ulong targetId,
         in CombatFrame frame, in ExecutionHostState state)
@@ -26,7 +27,7 @@ internal struct HotbarPressSequence
         if (before is not { } previous || after is not { } current || current == previous
             || current.Sequence != previous.Sequence || current.ActionId == 0
             || current.ActionId != actionId || current.TargetObjectId != targetId
-            || !InQueueWindow(state.GcdRemainingMs))
+            || !InQueueWindow(state.GcdRemainingMs, state.IsPvp))
             return;
 
         _queued = current;
@@ -43,7 +44,7 @@ internal struct HotbarPressSequence
             return;
 
         if (state.NowMs >= _untilMs || state.GcdCycle != _gcdCycle || state.IsCasting
-            || !InQueueWindow(state.GcdRemainingMs) || frame.Header.RuntimeSessionId != _session
+            || !InQueueWindow(state.GcdRemainingMs, state.IsPvp) || frame.Header.RuntimeSessionId != _session
             || frame.Header.TerritoryId != _territory || frame.Player.JobId != _job
             || actions.ReadActionQueue() != queued)
         {

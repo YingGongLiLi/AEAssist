@@ -19,6 +19,9 @@ namespace AEAssist4.CombatRoutine;
 public sealed class CombatScheduler
 {
     public const float ActionQueueWindowMs = 500;
+    // PvP 使用原生排队窗（与 MemApiAction.GcdQueueLeadMs 一致），避免 451–500ms 段提交被原生拒绝。
+    public const float PvpActionQueueWindowMs = PvpHostRules.NativeGcdQueueWindowMs;
+    internal static float QueueWindowMs(bool isPvp) => isPvp ? PvpActionQueueWindowMs : ActionQueueWindowMs;
     // 在途服务器回包栅栏最大时长（防止丢包时永久阻塞双 lane）。
     internal const long ServerAckBarrierMaxMs = 1_000;
     // 动作确认等服务器回包 3s；道具/药水无动作事件，等复唱起转（1.5s）。
@@ -442,10 +445,11 @@ public sealed class CombatScheduler
             : Math.Min(Math.Max(0, policyMaximum - usedWeaves), weavesThatFit);
         var allowedWeaves = usedWeaves + remainingWeaves;
         // 关闸需绑定仍在进行的 plan 激活，在 GCD 进入排队窗口或周期翻页时自然释放。
-        var closed = state.GcdRemainingMs > ActionQueueWindowMs && _plan.IsCycleClosed(state.GcdCycle);
+        var queueWindowMs = QueueWindowMs(state.IsPvp);
+        var closed = state.GcdRemainingMs > queueWindowMs && _plan.IsCycleClosed(state.GcdCycle);
         var serverAckPending = IsServerActionEffectAvailable
             && _attempts.HasPendingServerAck(_epoch, state.NowMs, ServerAckBarrierMaxMs);
-        var canGcd = !_stopped && !state.ActionsSuppressed && !closed && !state.IsCasting && !submittedGcd && !serverAckPending && state.GcdRemainingMs <= ActionQueueWindowMs;
+        var canGcd = !_stopped && !state.ActionsSuppressed && !closed && !state.IsCasting && !submittedGcd && !serverAckPending && state.GcdRemainingMs <= queueWindowMs;
         // 在途 oGCD 通过 usedWeaves 扣减容量，不因单发未确认动作阻塞整个 oGCD 通道（服务器回包栅栏启用时除外）。
         var ogcdQueueOpen = !_stopped && !state.ActionsSuppressed && !closed && !state.IsCasting && effectiveAnimationLockMs <= 0;
         var canOgcd = ogcdQueueOpen && !serverAckPending && remainingWeaves > 0;
@@ -457,7 +461,7 @@ public sealed class CombatScheduler
             state.GcdCycle,
             (long)state.GcdDurationMs,
             (long)state.GcdRemainingMs,
-            (long)ActionQueueWindowMs,
+            (long)queueWindowMs,
             (long)effectiveAnimationLockMs,
             (long)state.LatencyMs,
             (long)state.SafetyMarginMs,
@@ -475,7 +479,8 @@ public sealed class CombatScheduler
             closed,
             prePullOpenMs)
         {
-            PullWindowOpen = pullWindowOpen
+            PullWindowOpen = pullWindowOpen,
+            IsPvp = state.IsPvp
         };
     }
 

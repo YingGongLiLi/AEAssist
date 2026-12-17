@@ -50,7 +50,8 @@ public static class FrameQuery
     /// <summary>为显式友方目标检查动作与复唱。动作对该目标的实际可用性由宿主在提交时检查。</summary>
     public static bool ActionReadyForExplicitTarget<TFrame>(in TFrame frame, ActionCatalogKey key) where TFrame : ICombatFrame
         => Action(frame, key) is { Availability: Availability.Available, IsUnlocked: true, ResolvedId: > 0 } action
-            && (action.IsUsable == true || action.IsOffCooldown == true && action.IsResourceSufficient != false);
+            && (action.IsUsable == true
+                || frame.Player.IsActionLocked != true && action.IsOffCooldown == true && action.IsResourceSufficient != false);
 
     /// <summary>动作即将就绪：条目可用 + 解锁 + 冷却剩余 ≤ withinMs。</summary>
     public static bool ActionReadySoon<TFrame>(in TFrame frame, ActionCatalogKey key, long withinMs) where TFrame : ICombatFrame

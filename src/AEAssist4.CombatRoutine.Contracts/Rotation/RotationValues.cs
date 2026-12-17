@@ -327,6 +327,8 @@ public readonly record struct ExecutionWindow(
         && SubmittedReservations == 0 && PrePullOpenMs is not > 0;
     /// <summary>当前是否处于开怪准备窗口。</summary>
     public bool PullWindowOpen { get; init; }
+    /// <summary>当前帧处于 PvP 区域（宿主仅对 PvP 启用原生 450ms 排队窗与空闲 oGCD 兜底）。</summary>
+    public bool IsPvp { get; init; }
 }
 
 // ─────────────────────────── 动作执行与结果 ───────────────────────────

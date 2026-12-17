@@ -39,7 +39,8 @@ internal sealed class ResolverLaneRunner(PlanCoordinator plan, SchedulerDiagnost
             lanes[laneCount++] = ResolverLane.Always;
             if (window.CanSubmitGcd) lanes[laneCount++] = ResolverLane.Gcd;
             // 按宿主策略已经没有插槽容量时不必再问 oGCD 规则（意图级的三插放宽只走 plan 路径）。
-            if (window.CanSubmitOgcd) lanes[laneCount++] = ResolverLane.Ogcd;
+            // PvP：GCD 空闲时仍扫描 oGCD，允许保命技按空闲窗口兜底插入。
+            if (window.CanSubmitOgcd || window.IsPvp && window.CanSubmitIdleOgcd) lanes[laneCount++] = ResolverLane.Ogcd;
         }
         for (var laneIndex = 0; laneIndex < laneCount; laneIndex++)
         {

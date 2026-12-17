@@ -19,6 +19,7 @@
 - `MeleePositionalHint` 结合当帧建议身位、目标位置和朝向计算站位是否正确，并把相机投影等绘制所需的值交给浮层。
 - `MeleePositionalGuides` 提供范围圈和玩家判定点，共用当帧投影。没有待执行的身位技能时，辅助项仍按各自的开关显示。
 - `ICombatRoutineService`、`CombatRoutineOverviewState`、`ICombatRoutineHost`、`CombatRoutineSnapshot`、`SchedulerDiagnostics`、`BoundedHistory`、`FrameView`、`DebugVerdicts.cs`（`DebugVerdictRegisters`/`DebugVerdictSnapshot`/`*Verdict`/`CastCancelReason`）。
+- `PvpHostRules` — PvP 专属常量与判定：`NativeGcdQueueWindowMs = 450`、`CastInterruptBackoffMs = 1200`、`IsPlayerActionLocked`（眩晕 1343 / 沉默 1347 / 睡眠 1348 / 冻结 3219；加重 1344 不锁技能）。全部仅在 `Encounter.IsPvp == true` 时生效。
 
 ## 每帧顺序与优先级
 
@@ -45,6 +46,13 @@
 - `ACR no-decision:` 区分无规则/全拒/主动停；`ACR plan:` 按五标量差分记转移；`ACR frame skip:` 500ms + `LogChangeGate` 3s；`ACR diag:` 250ms/键。`DebugVerdictRegisters` 先于日志门控零分配写入最近裁决，`Sequence` 仅写入时递增。
 - `PlanCoordinator.ObserveCountdown`（先于 `CheckBoundaries`）在倒计时或含 `CountdownOffsetMs` 步骤期间全程观测，取消时 `Cancel(CountdownCancelled)` 并清 opener 去重。
 - `_submittedThisFrame` 在 `Submit` 入口置位并重算窗口，每帧至多提交一次；道具/药水失败跳过本步继续 plan，不触发 `FailurePolicy`/`MaxRetries`。
+
+## PvP 适配（与 PvE 隔离）
+
+- 排队窗：`Encounter.IsPvp == true` 时 `CalculateWindow` 与 `HotbarPressSequence.InQueueWindow` 取 `450ms`（对齐 `MemApiAction.GcdQueueLeadMs`，避免 451–500ms 段被原生 `CanQueueGcd` 拒绝）；`ExecutionWindow.IsPvp` 透传给 ACR，PvE 仍为 `500ms`。
+- 空闲 oGCD 兜底：PvP 下 `ExecutionWindowGates.Allows` 允许普通 oGCD 在 `CanSubmitIdleOgcd` 时插入，`ResolverLaneRunner` 也扫描 Ogcd lane，避免插槽用尽后与 GCD 让路互相等待；PvE 仍只在意图显式 `AllowIdleOgcd` 时放行。
+- 读条打断退避：PvP 读条消失（`ObserveAndManageCast`）额外设 `_pvpCastSettleHoldUntilMs = now + 1200`，期间 `HoldCasts` 为真挡住重读，仅作用于读条类动作；离开 PvP 或 `ResetCastTracking(clearHold)` 清空。PvE 仍只有配置的 `CastSettleHoldMs`。
+- 受控状态事实：`CombatFramePublisher` 仅在 PvP 帧计算 `PlayerSnapshot.IsActionLocked`（null 表示非 PvP/未提供），`FrameQuery.ActionReadyForExplicitTarget` 的宽松分支对 `IsActionLocked == true` 不再报就绪。
 
 ## 验证
 

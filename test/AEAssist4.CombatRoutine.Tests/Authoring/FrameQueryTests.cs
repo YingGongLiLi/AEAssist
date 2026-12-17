@@ -89,6 +89,26 @@ public sealed class FrameQueryTests
     }
 
     [Fact]
+    public void ActionReadyForExplicitTargetRequiresUsableWhileActionLocked()
+    {
+        var lockedOffCooldown = State(usable: false, offCooldown: true, resource: true);
+        var frame = FrameWithActions([lockedOffCooldown]);
+        Assert.True(FrameQuery.ActionReadyForExplicitTarget(frame, new ActionCatalogKey("test")));
+
+        frame = frame with { Player = default(C.PlayerSnapshot) with { IsActionLocked = true } };
+        Assert.False(FrameQuery.ActionReadyForExplicitTarget(frame, new ActionCatalogKey("test")));
+
+        // 受控解除（false）或非 PvP（null）时保持原宽松口径。
+        var unlocked = frame with { Player = frame.Player with { IsActionLocked = false } };
+        Assert.True(FrameQuery.ActionReadyForExplicitTarget(unlocked, new ActionCatalogKey("test")));
+
+        // 原生已确认可用时仍放行。
+        var lockedUsable = FrameWithActions([State(usable: true, offCooldown: true, resource: true)])
+            with { Player = default(C.PlayerSnapshot) with { IsActionLocked = true } };
+        Assert.True(FrameQuery.ActionReadyForExplicitTarget(lockedUsable, new ActionCatalogKey("test")));
+    }
+
+    [Fact]
     public void CurrentTargetIsDummyIsUnknownRatherThanFalseWhenNotSampled()
     {
         var dummy = new C.EntitySnapshot(1, 1, 0, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, IsDummy: true);

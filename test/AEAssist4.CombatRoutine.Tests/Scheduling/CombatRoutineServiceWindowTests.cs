@@ -844,6 +844,83 @@ public sealed class CombatRoutineServiceWindowTests
     }
 
     [Fact]
+    public void PvpCastInterruptBackoffLasts1200Ms()
+    {
+        const uint castSpellId = 90001u;
+        const ulong enemyId = 7UL;
+
+        var world = new SimulatedCombatWorld();
+        world.SetPlayer(world.Player with { Job = JobId.BlackMage, Role = JobRole.MagicDps, Level = 100 });
+        Assert.True(world.TryReadLiveEntity(world.Player.ObjectId, out var player));
+        var enemy = CombatRoutineServiceFixture.Enemy(enemyId, 100) with { InCombat = true, PositionYalms = new(1, 0, 0) };
+        world.SetEntities([new(player, "Player"), new(enemy, "Boss")]);
+        world.SetCurrentTarget(enemyId);
+        world.SetEncounter(SimulatedCombatWorld.DefaultEncounter with { InCombat = true, IsPvp = true, DutyState = DutyState.InProgress });
+        world.DeclareRange([SimulatedActionSpec.Gcd(castSpellId, castMs: 1_500, recastMs: 2_500, rangeYalms: 25)]);
+
+        BattleCastRead? activeCast = new BattleCastRead(castSpellId, 1, enemyId, false);
+        long? castRemainingMs = 1_500;
+        var moving = false;
+        var actions = WrapWorldActionWithCast(world, () => activeCast, _ => true);
+        var source = new OverrideSnapshotSource(world, () => activeCast, () => castRemainingMs, () => moving);
+        var config = new Configuration
+        {
+            Probe = new ProbeSettings { Enabled = false },
+            CombatRoutine = new CombatRoutineSettings { IsEnabled = true },
+            DisableInPvp = false
+        };
+        var plugins = CreateBmrPlugins(() => false, () => false, () => 0, () => float.MaxValue);
+        var auras = CombatRoutineServiceStubs.Aura();
+        using var service = new CombatRoutineService(
+            actions, auras, CombatRoutineServiceStubs.Client(), source, config, plugins,
+            new EncounterTimelineLoader(), null, new WorldProbe(config, actions, auras));
+
+        var catalog = new ActionCatalog([
+            new(new("cast"), ContractActionKind.Gcd, castSpellId, ActionTargetCompatibility.Hostile, false)
+        ]);
+        using var rotation = InstallTestRotation(
+            service,
+            catalog,
+            (_, _) => ResolverResult.Execute(new(new("cast"), ContractActionKind.Gcd, ActionLane.Gcd, ActionTarget.CurrentTarget, Source: "test")),
+            (_, _) => ResolverResult.NoDecision);
+
+        var dispatcher = new RecordingDispatcher();
+        var hotkeys = CreateHotkeys(dispatcher);
+        var timeline = new TimelineInterpreter();
+
+        // t=100：正在读条，无退避。
+        world.Advance(100);
+        service.ProcessFrame(hotkeys, timeline, dispatcher);
+        Assert.True(service.Snapshot.HostState.IsCasting);
+        Assert.False(service.Snapshot.HostState.HoldCasts);
+
+        // t=200：移动打断 -> PvP 退避 1200ms（至 1400ms），记录 Movement 归因。
+        activeCast = null;
+        castRemainingMs = null;
+        moving = true;
+        world.Advance(100);
+        service.ProcessFrame(hotkeys, timeline, dispatcher);
+        Assert.True(service.Snapshot.HostState.HoldCasts);
+        Assert.Equal(CastCancelReason.Movement, service.Snapshot.Verdicts.LastCastCancel?.Reason);
+        Assert.Equal(0, world.ActionRequests);
+
+        // t=1300：已超过 PvE 的 500ms，但 PvP 1200ms 退避仍在，读条仍被挡。
+        moving = false;
+        world.Advance(1_100);
+        service.ProcessFrame(hotkeys, timeline, dispatcher);
+        Assert.True(service.Snapshot.HostState.HoldCasts);
+        Assert.Equal(0, world.ActionRequests);
+
+        // t=1400：退避到期，恢复读条（world 已开始咏唱 90001；读条动作的 ActionRequests 要等读条完成才记）。
+        world.Advance(100);
+        service.ProcessFrame(hotkeys, timeline, dispatcher);
+        Assert.False(service.Snapshot.HostState.HoldCasts);
+        Assert.Equal(0, world.ActionRequests);
+        Assert.True(world.CurrentCastingActionId() == castSpellId,
+            $"err={service.Snapshot.LastResult.ErrorCode} fail={service.Snapshot.Verdicts.LastSubmitFailure} ok={service.Snapshot.Verdicts.LastSubmitOk} casting={world.CurrentCastingActionId()} enabled={service.Snapshot.IsEnabled} paused={service.Snapshot.IsPaused} stopped={service.Snapshot.IsStopped} win={service.Snapshot.Window.CanSubmitGcd}/{service.Snapshot.Window.CanSubmitOgcd} diag={string.Join(';', service.Snapshot.Diagnostics)}");
+    }
+
+    [Fact]
     public void CancelCastOnDeadTargetCancelsNonRaiseOnDeadTargetAndDuplicateRaiseWith148Or1140()
     {
         const uint fire4Id = 3577u;

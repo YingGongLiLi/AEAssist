@@ -542,7 +542,7 @@ public sealed partial class CombatRoutineService
         var isAction = intent.Kind is Contracts.ActionKind.Gcd or Contracts.ActionKind.Ogcd;
         var state = _execution.LastHostState;
         var trackQueue = isAction && intent.Lane == ActionLane.Gcd && target.Kind == ResolvedActionTargetKind.ObjectId
-            && HotbarPressSequence.InQueueWindow(state.GcdRemainingMs);
+            && HotbarPressSequence.InQueueWindow(state.GcdRemainingMs, state.IsPvp);
         var before = trackQueue ? _actions.ReadActionQueue() : null;
         var adjusted = isAction ? _actions.CheckActionChange(actualId) : 0u;
         var simulateHotbarPress = _configuration.CombatRoutine.SimulateHotbarPress;
@@ -588,7 +588,7 @@ public sealed partial class CombatRoutineService
         if (before is not { } previous || after is not { } current || current == previous
             || current.Sequence != previous.Sequence || current.ActionId == 0
             || current.ActionId != actionId || current.TargetObjectId != targetId
-            || !HotbarPressSequence.InQueueWindow(state.GcdRemainingMs))
+            || !HotbarPressSequence.InQueueWindow(state.GcdRemainingMs, state.IsPvp))
             return;
 
         _pendingQueuedGcd = new PendingQueuedGcd(

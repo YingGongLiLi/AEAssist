@@ -55,6 +55,8 @@ public readonly record struct ExecutionHostState(
     internal bool ManualActionsEnabled { get; init; }
     // 时间轴本轮请求抑制自动打断。
     internal bool HoldInterrupt { get; init; }
+    // PvP 区域：排队窗取原生 450ms，并启用空闲 oGCD 兜底（PvE 保持 500ms 与原行为）。
+    internal bool IsPvp { get; init; }
 }
 
 // 目标锁定/验证后的提交单元（错误码 + 实际动作 id + 已解析目标）。

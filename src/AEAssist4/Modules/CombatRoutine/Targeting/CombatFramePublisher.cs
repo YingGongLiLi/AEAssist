@@ -259,6 +259,10 @@ public sealed class CombatFramePublisher
         if (!_source.TryReadCurrentTarget(out var currentTarget)) currentTarget = default;
         if (!_source.TryReadEncounter(out var encounter)) encounter = default;
 
+        // PvP 受控状态事实：仅在 PvP 区域计算，PvE 帧保持 null（不改变任何 PvE 判定）。
+        if (encounter.IsPvp == true)
+            playerValue = playerValue with { IsActionLocked = PvpHostRules.IsPlayerActionLocked(sampledStatuses, playerValue.ObjectId) };
+
         // generation 变了：采样期间来源或 sampler 配置发生变化，本帧整体作废。
         if (_source.SnapshotGeneration != sourceGeneration || Volatile.Read(ref _samplerGeneration) != samplerGeneration)
             return Skip(counters => counters with { SkippedGenerationSkew = counters.SkippedGenerationSkew + 1 });

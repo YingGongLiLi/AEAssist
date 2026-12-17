@@ -80,6 +80,8 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
     private long _burstSuppressedUntilMs = long.MinValue;
     private long _lastBossModCancelCastMs = long.MinValue;
     private long _castSettleHoldUntilMs = long.MinValue;
+    // PvP 专属：读条被打断/取消后的退避截止时刻（PvE 不读取、不设置）。
+    private long _pvpCastSettleHoldUntilMs = long.MinValue;
     private uint _trackedCastActionId;
     private ulong _trackedCastTargetId;
     private long _trackedCastEndsAtMs;
@@ -571,7 +573,8 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
             SuppressActions = bossMod.SuppressActions,
             ExternalNoCasting = externalNoCasting,
             KnockbackAtMs = bossMod.KnockbackAtMs,
-            ManualActionsEnabled = CanCaptureManualActions
+            ManualActionsEnabled = CanCaptureManualActions,
+            IsPvp = frame.Encounter.IsPvp == true
         };
         if (!isDead && !betweenAreas && !occupied && !playerUntargetable && !actionsSuppressed && _targetSelector is { } selector)
             ApplyTargetSelection(selector, ref frame, state);
@@ -746,6 +749,8 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
         }
 
         var nowMs = frame.Header.SampledAtMs;
+        if (frame.Encounter.IsPvp != true)
+            _pvpCastSettleHoldUntilMs = long.MinValue;
         if (isDead || betweenAreas || !IsEnabled || IsStopped)
         {
             ResetCastTracking();
@@ -837,6 +842,10 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
                     var reason = moved ? CastCancelReason.Movement : CastCancelReason.ManualOrOther;
                     if (moved && _configuration.CombatRoutine.EffectiveCastSettleHoldMs > 0)
                         _castSettleHoldUntilMs = nowMs + _configuration.CombatRoutine.EffectiveCastSettleHoldMs;
+                    // PvP 读条时间更长且打断频繁：无论因移动还是其他原因消失，都按 PvP 退避窗延后重读；
+                    // 仅影响读条类动作（HoldCasts），瞬发动作不受影响。PvE 不进入此分支。
+                    if (frame.Encounter.IsPvp == true)
+                        _pvpCastSettleHoldUntilMs = nowMs + PvpHostRules.CastInterruptBackoffMs;
                     _execution.NotifyCastCancelled(reason, _trackedCastActionId, _trackedCastTargetId, nowMs,
                         in frame, _rotation?.Rotation, deliver: true);
                 }
@@ -908,8 +917,9 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
             _pendingHostCancelActionId = 0;
         }
 
-        var castSettleHold = _configuration.CombatRoutine.EffectiveCastSettleHoldMs > 0
-            && nowMs < _castSettleHoldUntilMs;
+        var castSettleHold = (_configuration.CombatRoutine.EffectiveCastSettleHoldMs > 0
+                && nowMs < _castSettleHoldUntilMs)
+            || (frame.Encounter.IsPvp == true && nowMs < _pvpCastSettleHoldUntilMs);
         return (isAnyCasting, castSettleHold);
     }
 
@@ -924,7 +934,10 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
         _pendingHostCancelReason = null;
         _pendingHostCancelActionId = 0;
         if (clearHold)
+        {
             _castSettleHoldUntilMs = long.MinValue;
+            _pvpCastSettleHoldUntilMs = long.MinValue;
+        }
     }
 
     private static ulong ResolveCastTargetId(in CombatFrame frame, in BattleCastRead cast)

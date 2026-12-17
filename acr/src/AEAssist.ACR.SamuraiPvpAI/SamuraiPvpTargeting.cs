@@ -382,10 +382,11 @@ internal static class SamuraiPvpTargeting
     /// 解除交给自保链（净化/明镜止水），其它输出与追击技能在此期间一律不出手。
     /// </summary>
     public static bool IsPlayerActionLocked(ICombatFrame frame) =>
-        HasSelfStatus(frame, SamuraiPvpActions.StunStatusId)
-        || HasSelfStatus(frame, SamuraiPvpActions.SilenceStatusId)
-        || HasSelfStatus(frame, SamuraiPvpActions.SleepStatusId)
-        || HasSelfStatus(frame, SamuraiPvpActions.FreezeStatusId);
+        frame.Player.IsActionLocked
+        ?? (HasSelfStatus(frame, SamuraiPvpActions.StunStatusId)
+            || HasSelfStatus(frame, SamuraiPvpActions.SilenceStatusId)
+            || HasSelfStatus(frame, SamuraiPvpActions.SleepStatusId)
+            || HasSelfStatus(frame, SamuraiPvpActions.FreezeStatusId));
 
     private static bool IsPurifyableStatus(uint statusId) => statusId switch
     {

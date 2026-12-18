@@ -307,11 +307,16 @@ internal static class SamuraiPvpOgcdRules
         {
             return ResolverResult.NoDecision;
         }
-        // 2) 落点风险：高危险落点（10 米内一堆敌人、身边没队友接、自身残血）只接受「一刀真能秒 ≥2」的多杀，
-        //    单杀跳进去大概率是自己换一个，不划算。
+        // 2) 落点风险：不再用 0.62 一刀切禁单杀（战场密度基线就把风险顶到 0.7，会把所有好机会否掉）。
+        //    风险已计入候选评分的 riskCost，这里只拦两类真送人头：
+        //    a) 极端危险落点（≥0.85：残血深插敌阵、身边无队友）——多杀也谨慎，单杀一律不交；
+        //    b) 高危落点（≥0.62）但机会质量差（score < 质量线）——为低价值单杀跳进去不划算。
+        //    高分机会（如 score 900+、斩掉满血关键目标）即使落在 0.72 风险也放行。
         if (!desperate
             && selected.KillCount < 2
-            && selected.LandingRisk >= SamuraiPvpTargeting.LandingRiskHigh)
+            && (selected.LandingRisk >= SamuraiPvpTargeting.LandingRiskExtreme
+                || (selected.LandingRisk >= SamuraiPvpTargeting.LandingRiskHigh
+                    && selected.Score < SamuraiPvpTargeting.LeapingQualityScore)))
         {
             return ResolverResult.NoDecision;
         }

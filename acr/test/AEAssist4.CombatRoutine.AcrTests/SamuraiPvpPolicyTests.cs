@@ -725,10 +725,10 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
-    public void LeapingLbSkipsHighLandingRiskSingleKill()
+    public void LeapingLbAllowsHighScoreSingleKillInModeratelyRiskyLanding()
     {
-        // 落点风险（参考插件 LandingRiskOf）：目标周围 10 米内 5 个敌人、身边无队友接应、自身 80% 血，
-        // 落点风险 0.70 ≥ 0.62，单杀不跳进去送。
+        // 落点风险 0.70（5 敌围绕、无队友、自身 80% 血）是战场结构性基线，不再是硬禁单杀的理由。
+        // 崩破成熟（Mark 剩 3000ms → 龄 1000ms）评分高，风险已计入 score 的 riskCost，这种机会应当放行。
         var frame = BuildFrame(
             enemies:
             [
@@ -737,6 +737,29 @@ public sealed class SamuraiPvpPolicyTests
                 EnemyPlayer(EnemyC, new Vector3(7, 0, 0)),
                 EnemyPlayer(EnemyD, new Vector3(8, 0, 0)),
                 EnemyPlayer(EnemyD + 10, new Vector3(9, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            selfHp: 80_000);
+        var result = new SamuraiPvpPolicy().Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleLeapingLb, ruleId);
+    }
+
+    [Fact]
+    public void LeapingLbStillBlocksExtremeLandingRiskSingleKill()
+    {
+        // 极端危险落点（≥0.80）仍硬禁单杀，这是「防送人头」的最后底线，不能被高分豁免绕过。
+        // 5 敌围绕目标（密度拉满 0.45）+ 无队友（孤立 0.25）+ 目标在阵型最深处（depth 0.10×1）
+        // = 0.80；血量保持 80% 避开 35% 禁斩线与拼命模式，单靠阵型深度触发极端门槛。
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(8, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyC, new Vector3(5, 0, 0)),
+                EnemyPlayer(EnemyD, new Vector3(6, 0, 0)),
+                EnemyPlayer(EnemyD + 10, new Vector3(7, 0, 0)),
             ],
             statuses: [Mark(EnemyA)],
             actions: [State(Leaping, LeapingId)],

@@ -54,9 +54,16 @@ internal static class SamuraiPvpTargeting
     // 斩铁剑安全门槛（参考 OTFFXIVTools.PvpZantetsuken / Watcher）：
     // 低血禁斩：自身生命 ≤35% 时硬拦截，不交刀（刀还没落地人先走了）。
     public const int LeapingNoCastLowHpPercent = 35;
-    // 落点风险（目标周围 10 米）：敌人密度 0.45 + 落点孤立 0.25 + 自身残血 0.20。
+    // 落点风险（目标周围 10 米）：敌人密度 0.45 + 落点孤立 0.25 + 自身残血 0.20 + 阵型深度 0.10。
     public const float LandingRiskRadius = 10f;
+    // 高危落点 0.62 只作为「需要质量把关」的分界线，不再硬禁单杀：
+    // 战场里密度拉满(0.45)+无队友(0.25)=0.70 是结构性基线，0.62 一刀切会把所有单杀机会全否掉
+    // （实测 264 秒整场只斩 1 次，score=951/801 的好机会被 landingRisk=0.72/0.76 拦下）。
+    // 风险本身已在候选评分的 riskCost(worstRisk×150) 中扣分，这里只补两道真正的送人头拦截：
+    // 极端危险（残血深插敌阵且无队友）硬禁；高危但机会质量差（score 低）也不交刀。
     public const float LandingRiskHigh = 0.62f;
+    public const float LandingRiskExtreme = 0.80f;
+    public const double LeapingQualityScore = 500.0;
     // 被围攻收手：目标周围 12 米内我方 ≥ 敌方×3、目标血量 ≤80%、不在射程边缘时留给队友，不浪费极限槽。
     public const float AllyChaseRadius = 12f;
     public const float AllyChaseRatio = 3f;

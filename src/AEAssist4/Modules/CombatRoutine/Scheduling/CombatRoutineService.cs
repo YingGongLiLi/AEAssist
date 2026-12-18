@@ -521,7 +521,9 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
         var executionEnabled = IsEnabled && !isDead && !betweenAreas && !occupied && !playerUntargetable;
         _damageMarkers?.Observe(frame, executionEnabled && !IsStopped && _onlineData?.HasDamageVfx == true
             && (_configuration.CombatRoutine.AutoMitigation || _dutyActions.IsMitigationEnabled(frame)));
-        var bossMod = executionEnabled && !IsPaused && !IsStopped ? _bossModReborn.Read(in frame) : default;
+        var bossMod = executionEnabled && !IsPaused && !IsStopped
+            ? _bossModReborn.Read(in frame, _configuration.CombatRoutine.BossModSkipDashSafetyActionIds)
+            : default;
         if (frame.Encounter.IsPvp == true || IsStopped)
             _externalNoCastingUntilMs = long.MinValue;
         var externalNoCasting = executionEnabled && !IsStopped && frame.Encounter.IsPvp != true && IsExternalNoCastingActive(frame.Header.SampledAtMs);
@@ -577,7 +579,8 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
             ExternalNoCasting = externalNoCasting,
             KnockbackAtMs = bossMod.KnockbackAtMs,
             ManualActionsEnabled = CanCaptureManualActions,
-            IsPvp = frame.Encounter.IsPvp == true
+            IsPvp = frame.Encounter.IsPvp == true,
+            CleansePartyMask = bossMod.ShouldCleanseMask
         };
         if (!isDead && !betweenAreas && !occupied && !playerUntargetable && !actionsSuppressed && _targetSelector is { } selector)
             ApplyTargetSelection(selector, ref frame, state);

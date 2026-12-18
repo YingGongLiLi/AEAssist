@@ -393,7 +393,7 @@ internal static class SamuraiMicroRollout
         if (ctx.Level < KenkiMasteryLevel)
             return 0;
 
-        if (ctx.Kaeshi != SamuraiKaeshi.None || ctx.SenCount == 3 || (ctx.SenCount == 2 && ctx.UseAoeIaijutsu) || hasOgiReady)
+        if (ctx.HasAnyKaeshiReady || ctx.SenCount == 3 || (ctx.SenCount == 2 && ctx.UseAoeIaijutsu) || hasOgiReady)
             return 0;
 
         if (ctx.HasMeikyo)

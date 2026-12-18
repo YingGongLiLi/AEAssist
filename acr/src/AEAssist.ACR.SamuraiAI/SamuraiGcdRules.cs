@@ -109,12 +109,8 @@ internal static class SamuraiGcdRules
     private static ResolverResult Kaeshi(in SamuraiContext ctx)
     {
         var kaeshiNamikiriReady = ctx.Kaeshi == SamuraiKaeshi.Namikiri;
-        var kaeshiSetsugekkaReady = ctx.Kaeshi == SamuraiKaeshi.Setsugekka
-            || HasStatus(ctx.Frame, TsubameGaeshiReadyStatus)
-            || HasStatus(ctx.Frame, TendoKaeshiSetsugekkaReadyStatus);
-        var kaeshiGokenReady = ctx.Kaeshi == SamuraiKaeshi.Goken
-            || HasStatus(ctx.Frame, TsubameGaeshiReadyStatus)
-            || HasStatus(ctx.Frame, TendoKaeshiGokenReadyStatus);
+        var kaeshiSetsugekkaReady = ctx.HasKaeshiSetsugekkaReady;
+        var kaeshiGokenReady = ctx.HasKaeshiGokenReady;
 
         if (kaeshiNamikiriReady && ReadyOnTarget(ctx.Frame, KaeshiNamikiri, ctx.Target, ctx.Distance is <= ConeRadius, ctx.Forecast))
             return IntentBuild.Gcd(KaeshiNamikiri.Key, ctx.Hostile);

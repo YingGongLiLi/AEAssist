@@ -80,6 +80,15 @@ internal readonly ref struct SamuraiContext
     public SamuraiSen Sen => Gauge.Sen;
     public int SenCount => BitOperations.PopCount((uint)Gauge.Sen);
     public SamuraiKaeshi Kaeshi => Gauge.Kaeshi;
+    public bool HasKaeshiGokenReady => Kaeshi == SamuraiKaeshi.Goken
+        || HasStatus(Frame, KaeshiGokenReadyStatus)
+        || HasStatus(Frame, TendoKaeshiGokenReadyStatus);
+    public bool HasKaeshiSetsugekkaReady => Kaeshi == SamuraiKaeshi.Setsugekka
+        || HasStatus(Frame, TsubameGaeshiReadyStatus)
+        || HasStatus(Frame, TendoKaeshiSetsugekkaReadyStatus);
+    public bool HasAnyKaeshiReady => Kaeshi != SamuraiKaeshi.None
+        || HasKaeshiGokenReady
+        || HasKaeshiSetsugekkaReady;
 
     public bool HasMeikyo => HasStatus(Frame, MeikyoShisuiStatus);
     public bool IsMeikyoPending =>

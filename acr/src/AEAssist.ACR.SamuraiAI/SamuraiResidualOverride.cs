@@ -751,14 +751,10 @@ internal static class SamuraiResidualOverride
         && BurstPotionGuard.CanUse(ctx.Frame, Potion.Key, ctx.Target, ctx.FightRemainingMs, ctx.DowntimeInMs);
 
     private static bool IsKaeshiSetsugekkaReady(in SamuraiContext ctx) =>
-        ctx.Kaeshi == SamuraiKaeshi.Setsugekka
-        || HasStatus(ctx.Frame, TsubameGaeshiReadyStatus)
-        || HasStatus(ctx.Frame, TendoKaeshiSetsugekkaReadyStatus);
+        ctx.HasKaeshiSetsugekkaReady;
 
     private static bool IsKaeshiGokenReady(in SamuraiContext ctx) =>
-        ctx.Kaeshi == SamuraiKaeshi.Goken
-        || HasStatus(ctx.Frame, TsubameGaeshiReadyStatus)
-        || HasStatus(ctx.Frame, TendoKaeshiGokenReadyStatus);
+        ctx.HasKaeshiGokenReady;
 
     private static uint LastComboId(ICombatFrame frame) =>
         frame.Player.Combo is { RemainingMs: > 0 } active ? active.LastActionId : 0;

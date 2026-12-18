@@ -359,6 +359,8 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
 
     public bool IsPvpArea => _execution.LastFrame.Encounter.IsPvp == true;
 
+    public bool IsPvpRotationActive => _rotation is { } rotation && RotationModes.IsPvpKind(rotation.Kind);
+
     // 切到「停止」三态；与界面点停止走同一组属性，已停止时不重复触发。
     private void StopForPvp()
     {
@@ -471,8 +473,9 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
 
     private void RunFrame(in CombatFrame publishedFrame, TimelineInterpreter timeline, IBindingDispatcher dispatcher)
     {
-        // 禁用 PVP：PVP 地图中自动停止战斗循环；PVP 中手动点「运行」会在下一帧被再次停止，离开 PVP 后保持停止。
-        if (publishedFrame.Encounter.IsPvp == true && _configuration.DisableInPvp)
+        // 禁用 PVP 仅作为没有 PvP ACR 时的回退：PvP 模式下（Kind=PvP 的 rotation 已激活）
+        // 按正常开关运行，不再强制停止；进出 PvP 区域不会改写 PvE 侧保留的运行/停止状态。
+        if (publishedFrame.Encounter.IsPvp == true && _configuration.DisableInPvp && !IsPvpRotationActive)
             StopForPvp();
 
         var isDead = _client.IsDead;

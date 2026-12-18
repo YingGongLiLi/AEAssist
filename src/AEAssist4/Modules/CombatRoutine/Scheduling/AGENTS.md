@@ -20,6 +20,7 @@
 - `MeleePositionalGuides` 提供范围圈和玩家判定点，共用当帧投影。没有待执行的身位技能时，辅助项仍按各自的开关显示。
 - `ICombatRoutineService`、`CombatRoutineOverviewState`、`ICombatRoutineHost`、`CombatRoutineSnapshot`、`SchedulerDiagnostics`、`BoundedHistory`、`FrameView`、`DebugVerdicts.cs`（`DebugVerdictRegisters`/`DebugVerdictSnapshot`/`*Verdict`/`CastCancelReason`）。
 - `PvpHostRules` — PvP 专属常量与判定：`NativeGcdQueueWindowMs = 450`、`CastInterruptBackoffMs = 1200`、`IsPlayerActionLocked`（眩晕 1343 / 沉默 1347 / 睡眠 1348 / 冻结 3219；加重 1344 不锁技能）。全部仅在 `Encounter.IsPvp == true` 时生效。
+- PvP 模式与旧「禁用 PVP」回退：`ICombatRoutineService.IsPvpRotationActive` 反映当前 ACR 是否 `Kind=PvP`；`RunFrame` 只在 PvP 区域且 `DisableInPvp` 为真且未激活 PvP ACR 时调用 `StopForPvp()`。已激活 PvP ACR 时按正常开关运行，`StopForPvp` 不触发（不覆盖 PvE 的运行/停止状态），`RotationOverlayRenderer` / `MeleePositionalOverlay` 也不因 `DisableInPvp` 隐藏浮层。
 
 ## 每帧顺序与优先级
 

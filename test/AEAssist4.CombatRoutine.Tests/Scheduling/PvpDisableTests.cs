@@ -53,6 +53,48 @@ public sealed class PvpDisableTests
         Assert.Equal(CombatControlState.Running, StateOf(harness.Routine));
     }
 
+    [Fact]
+    public async Task ActivePvpRotationKeepsTheLoopRunningInPvpEvenWithLegacyDisableOptionOn()
+    {
+        using var harness = new Harness(disableInPvp: true);
+        var identity = new RotationIdentity(new PackageId("pvp.test"), new RotationId("pvp"));
+        var rotation = new StubRotation("PvP");
+        var uiSession = harness.Ui.CreateSession(
+            identity,
+            rotation.SessionKey,
+            Path.Combine(Path.GetTempPath(), "ae4-pvp-mode-" + Guid.NewGuid().ToString("N")),
+            RotationUi.Empty,
+            new HashSet<string>(StringComparer.Ordinal));
+        var loaded = new LoadedRotation("pvp.test", "pvp.test.dll", rotation, uiSession, identity, rotation.SessionKey);
+        try
+        {
+            ((ICombatRoutineHost)harness.Routine).SetCurrentRotation(loaded);
+            harness.World.SetEncounter(harness.World.Encounter with { IsPvp = true });
+            harness.Step();
+
+            Assert.True(harness.Routine.IsPvpArea);
+            Assert.True(harness.Routine.IsPvpRotationActive);
+            Assert.Equal(CombatControlState.Running, StateOf(harness.Routine));
+        }
+        finally
+        {
+            ((ICombatRoutineHost)harness.Routine).SetCurrentRotation(null);
+            await uiSession.DisposeAsync();
+        }
+    }
+
+    private sealed class StubRotation(string kind) : IRotationCallbackHost
+    {
+        public string Name => "pvp-test";
+        public string Author => "test";
+        public IReadOnlyList<JobId> SupportedJobs => [JobId.Bard];
+        public string Kind => kind;
+        public PackageSessionKey SessionKey { get; } = PackageSessionKey.Create("pvp-test");
+        public IReadOnlyDictionary<string, SettingValue>? SettingsValues { get; set; }
+        public ResolverResult Resolve(ICombatFrame frame, string resolverKey, long epoch) => ResolverResult.NoDecision;
+        public void Dispose() { }
+    }
+
     private static CombatControlState StateOf(ICombatRoutineService routine)
         => SegmentedStateBar.MapState(routine.IsEnabled, routine.IsPaused, routine.IsStopped);
 
@@ -65,6 +107,7 @@ public sealed class PvpDisableTests
 
         public SimulatedCombatWorld World { get; } = new();
         public CombatRoutineService Routine { get; }
+        public IRotationUiService Ui => _provider.GetRequiredService<IRotationUiService>();
 
         public Harness(bool disableInPvp)
         {

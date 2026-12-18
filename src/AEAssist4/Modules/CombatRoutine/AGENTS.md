@@ -36,6 +36,7 @@
 - 整目录全有或全无：任一步失败返回 null；校验 `CombatRoutinePackageAttribute` 的 package id 与 `ContractVersion` ∈ `[MinSupported, Current]`，不兼容记 `IncompatibleContractVersion`（`RotationManager.TryCreateCandidate`）。
 - 重载遵循 break-before-make：停旧会话（拒新回调 → drain → `Exit` → 释放 root → `ALC.Unload`）再装新 DLL；`AcrRootDirectory` 由 `RuntimePathLayout.ResolveAcrRootDirectory` 解析。
 - session 先入 `PackageInvocationRegistry` 再执行包代码；释放路径保证 `context.Unload()`；`_sessions`/`_records` 以 `Interlocked.Exchange` + `Volatile` 原子替换；选中失败补投退出走 `OnExitForFailedSelection()`。
+- 模式分离（PvE / PvP）：`RotationManager` 每帧以 `IMemApiDuty.IsPvP()` 为准（无该服务的测试构造回退 `ICombatRoutineService.IsPvpArea`）判定当前模式，仅 `Kind=PvP` 的 rotation 可在 PvP 模式激活，其余 Kind 只在 PvE 模式激活。进入 PvP 自动切到支持当前职业的 PvP rotation（优先 `CombatRoutineSettings.SelectedPvpRotationKey`，否则首个可用；没有则清空当前 rotation 并等待），离开后按 `SelectedRotationKey` 恢复 PvE rotation；两种模式各自持久化选择槽，跨模式手动选择被拒绝，`RotationPanel` 下拉按当前模式过滤。
 
 ## Timeline、Targeting 与 Ui
 

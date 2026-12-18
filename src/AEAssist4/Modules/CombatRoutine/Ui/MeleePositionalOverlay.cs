@@ -19,8 +19,8 @@ internal sealed class MeleePositionalOverlay(CombatRoutineService combat, Config
 
     public void Draw()
     {
-        // 禁用 PVP：PVP 地图中隐藏所有游戏内浮层，只保留主窗口与恢复图标（默认开启）。
-        if (configuration.ShouldDisableInPvp(combat.IsPvpArea))
+        // 禁用 PVP 回退：PVP 地图中未启用 PvP ACR 时隐藏所有游戏内浮层。
+        if (configuration.ShouldDisableInPvp(combat.IsPvpArea) && !combat.IsPvpRotationActive)
             return;
 
         if (!configuration.CombatRoutine.ShowMeleePositionalIndicator

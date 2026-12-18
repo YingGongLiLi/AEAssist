@@ -374,6 +374,7 @@ internal sealed class CombatRoutineDebugStateProvider(ICombatRoutineService serv
     {
         var settings = configuration.CombatRoutine;
         target["selectedRotationKey"] = settings.SelectedRotationKey;
+        target["selectedPvpRotationKey"] = settings.SelectedPvpRotationKey;
         target["verboseLog"] = settings.VerboseLog;
         target["allowTripleWeave"] = settings.AllowTripleWeave;
         target["simulateHotbarPress"] = settings.SimulateHotbarPress;

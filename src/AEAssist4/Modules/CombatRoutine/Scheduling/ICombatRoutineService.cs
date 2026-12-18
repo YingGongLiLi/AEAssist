@@ -31,6 +31,8 @@ public interface ICombatRoutineService
     uint? NoCastingStatusId => null;
     /// <summary>最近一帧是否处于 PVP 区域（供浮层轻量查询，避免构造全量 Snapshot）。</summary>
     bool IsPvpArea => false;
+    /// <summary>当前激活的 ACR 是否声明为 PvP（Kind=PvP）；用于 PvP 模式与旧「禁用 PVP」回退的区分。</summary>
+    bool IsPvpRotationActive => false;
     /// <summary>供主窗口概览页每帧读取的零堆分配状态摘要。</summary>
     CombatRoutineOverviewState OverviewState => new(IsEnabled, IsPaused, IsStopped, NoCastingStatusId, null, null);
     CombatRoutineSnapshot Snapshot { get; }

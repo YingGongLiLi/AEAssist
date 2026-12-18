@@ -15,6 +15,8 @@ public sealed class CombatRoutineSettings
     // 调度总开关。默认运行：加载即启用，需要停手时由用户显式停止。
     public bool IsEnabled { get; set; } = true;
     public string SelectedRotationKey { get; set; } = string.Empty;
+    // PvP 模式单独记忆选中的 PvP ACR，与 PvE 选择互不覆盖。
+    public string SelectedPvpRotationKey { get; set; } = string.Empty;
     public string LastReloadFolder { get; set; } = string.Empty;
     public bool AuthoringDiagnosticsExpanded { get; set; } = true;
     // 详细日志：开启后将 CoreLogger 最低级别降到 Debug，便于 Release 包直接采集排查日志。

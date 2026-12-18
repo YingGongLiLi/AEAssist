@@ -5,6 +5,14 @@ using AEAssist4.Framework.Services;
 
 namespace AEAssist4.CombatRoutine;
 
+// ACR 模式类别：RotationInfo.Kind 的约定值。缺省或其它值视为 PvE（Combat）。
+internal static class RotationModes
+{
+    public const string PveKind = "Combat";
+    public const string PvpKind = "PvP";
+    public static bool IsPvpKind(string? kind) => string.Equals(kind, PvpKind, StringComparison.OrdinalIgnoreCase);
+}
+
 // 标记"哪一次加载"。只给宿主自己用，Contracts 里看不到这个类型，ACR 作者也拿不到。
 //
 // Generation 是整个类型的重点：同一个目录重载两次，两个 key 必须永不相等。CombatScheduler 的

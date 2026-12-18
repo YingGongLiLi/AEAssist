@@ -418,7 +418,9 @@ internal sealed partial class RotationPanel
     {
         var job = _rotationManager.CurrentJob;
         bool IsAvailable(LoadedRotation rotation) => job is { } currentJob
-            && RotationManager.SupportsJob(rotation, currentJob) && !rotation.Rotation.Faulted;
+            && RotationManager.SupportsJob(rotation, currentJob)
+            && _rotationManager.SupportsCurrentMode(rotation)
+            && !rotation.Rotation.Faulted;
 
         var preview = snapshot.CurrentRotation is { } current && IsAvailable(current)
             ? current.DisplayName : App.Loc("combat.none"); // 无

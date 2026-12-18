@@ -115,8 +115,9 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
 
     public void Draw()
     {
-        // 禁用 PVP：PVP 地图中隐藏所有游戏内浮层，只保留主窗口与恢复图标（默认开启）。
-        var hideInPvp = _combatRoutine.IsPvpArea && (_configuration?.DisableInPvp ?? true);
+        // 禁用 PVP：PVP 地图中且没有生效的 PvP ACR 时隐藏所有游戏内浮层，只保留主窗口与恢复图标。
+        // 已自动切到 PvP ACR（PvP 模式）时保留浮层，与 PvE 一样正常显示。
+        var hideInPvp = _combatRoutine.IsPvpArea && (_configuration?.DisableInPvp ?? true) && !_combatRoutine.IsPvpRotationActive;
 
         if (!hideInPvp && _targetOutline?.MarkerPosition is { } position)
             UiWorldMarker.DrawDownTriangle(position);

@@ -53,7 +53,8 @@ public class Configuration : IPluginConfiguration
     // null 表示尚未从首个激活的 ACR 迁移，不能在配置初始化时填入默认位置。
     public StatusCapsuleSettings? StatusCapsule { get; set; }
 
-    // PVP 地图中禁用 AE：隐藏所有游戏内浮层并停止战斗循环，只保留主窗口与恢复图标（默认开启）。
+    // PVP 地图中禁用 AE 的回退开关：仅在未启用 PvP ACR（Kind=PvP）时隐藏浮层并停止战斗循环；
+    // 自动切到 PvP ACR 的 PvP 模式下按正常开关运行并保留浮层，进出 PvP 不改写 PvE 的运行状态。
     public bool DisableInPvp { get; set; } = true;
 
     public CombatRoutineSettings CombatRoutine { get; set; } = new();
@@ -88,6 +89,7 @@ public class Configuration : IPluginConfiguration
         OverlayStyle.Normalize();
         CombatRoutine ??= new();
         CombatRoutine.SelectedRotationKey ??= string.Empty;
+        CombatRoutine.SelectedPvpRotationKey ??= string.Empty;
         CombatRoutine.LastReloadFolder ??= string.Empty;
         CombatRoutine.PotionChoices ??= new();
         CombatRoutine.ExternalAcrSources ??= [];

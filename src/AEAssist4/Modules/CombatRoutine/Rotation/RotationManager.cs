@@ -4,6 +4,7 @@ using AEAssist4.Config;
 using AEAssist4.Framework;
 using AEAssist4.Framework.Di;
 using AEAssist4.Framework.Lifecycle;
+using AEAssist4.Framework.MemApi;
 using IMemApiClient = AEAssist4.Framework.MemApi.IMemApiClient;
 using AEAssist4.Framework.Localization;
 using AEAssist4.Framework.Log;
@@ -48,8 +49,10 @@ public sealed class RotationManager : IDisposable
     private readonly PackageInvocationRegistry _registry = new();
     private readonly ILocalization _localization;
     private readonly IServiceProvider _services;
+    private readonly IMemApiDuty? _duty;
     private LoadedRotation? _currentRotation;
     private JobId? _observedJob;
+    private bool _observedPvp;
     private bool _disposed;
 
     public RotationManager(ICombatRoutineService combatRoutine, IMemApiClient client, IRotationUiService uiService, ILocalization localization, IDalamudPluginInterface pluginInterface, ICommandManager commandManager, IChatGui chatGui, IToastGui toastGui, Configuration configuration, IServiceProvider services, TimelineInterpreter timeline, RuntimePathLayout? pathLayout = null)
@@ -65,6 +68,7 @@ public sealed class RotationManager : IDisposable
         _toastGui = toastGui;
         _configuration = configuration;
         _services = services;
+        _duty = services.GetService(typeof(IMemApiDuty)) as IMemApiDuty;
         _timeline = timeline;
         AcrRootDirectory = pathLayout?.AcrRootDirectory ?? ResolveAcrRootDirectory(pluginInterface);
     }
@@ -116,11 +120,15 @@ public sealed class RotationManager : IDisposable
     }
 
     // 登出时退出循环；切图期间暂时取不到角色时只解绑 UI 和热键，保留循环会话。
+    // 模式（PvE / PvP 区域）切换与切职走同一条选择权威：当前 rotation 既不支持职业也不匹配模式时退出并重选。
     private void UpdateRotationForJob()
     {
         var job = _client.CurrentJob;
         var jobChanged = job != _observedJob;
         _observedJob = job;
+        var isPvp = CurrentPvpMode();
+        var modeChanged = isPvp != _observedPvp;
+        _observedPvp = isPvp;
         if (job is not { } current)
         {
             if (_currentRotation is not { } active)
@@ -139,17 +147,22 @@ public sealed class RotationManager : IDisposable
 
         if (_currentRotation is { } rotation)
         {
-            if (SupportsJob(rotation, current))
+            if (SupportsJob(rotation, current) && SupportsMode(rotation, isPvp))
             {
-                if (jobChanged)
+                if (jobChanged || modeChanged)
                     _uiService.SetCurrent(rotation.Ui);
                 return;
             }
-            CoreLogger.Warning($"Rotation {rotation.Key} no longer supports current job {current}; exiting rotation.");
+            if (SupportsJob(rotation, current))
+                CoreLogger.Info($"Rotation {rotation.Key} kind={rotation.Kind} does not match current mode {(isPvp ? "PvP" : "PvE")}; switching rotation.");
+            else
+                CoreLogger.Warning($"Rotation {rotation.Key} no longer supports current job {current}; exiting rotation.");
             InvokeLifecycle(rotation, PackageCallbackKind.Exit, rotation.Rotation.OnExit);
             SetCurrentRotation(null);
+            RestoreOrSelectFallbackRotation(current);
+            return;
         }
-        else if (!jobChanged)
+        else if (!jobChanged && !modeChanged)
         {
             return;
         }
@@ -159,6 +172,17 @@ public sealed class RotationManager : IDisposable
 
     internal static bool SupportsJob(LoadedRotation rotation, JobId job)
         => rotation.SupportedJobs.Contains(job);
+
+    // 模式分离：PvP 模式只认 Kind=PvP 的 rotation，PvE 模式只认其它 Kind（缺省 Combat）。
+    internal static bool SupportsMode(LoadedRotation rotation, bool isPvp)
+        => RotationModes.IsPvpKind(rotation.Kind) == isPvp;
+
+    /// <summary>当前是否处于 PvP 模式（以游戏 PvP 区域为准；无 IMemApiDuty 的测试环境回退到帧内遭遇）。</summary>
+    public bool IsPvpModeActive => CurrentPvpMode();
+
+    public bool SupportsCurrentMode(LoadedRotation rotation) => SupportsMode(rotation, CurrentPvpMode());
+
+    private bool CurrentPvpMode() => _duty?.IsPvP() ?? _combatRoutine.IsPvpArea;
 
     public void ReloadAll()
     {
@@ -520,7 +544,11 @@ public sealed class RotationManager : IDisposable
         if (job is not { } current)
             return false;
         if (ReferenceEquals(rotation, _currentRotation))
+        {
+            if (persist)
+                SaveSelectedRotation(rotation);
             return true;
+        }
 
         // 选择校验：设置读取出错停用的 rotation 不允许再选中，必须重载才能恢复。
         if (rotation.Rotation.Faulted)
@@ -532,6 +560,13 @@ public sealed class RotationManager : IDisposable
         if (!SupportsJob(rotation, current))
         {
             CoreLogger.Warning($"Rotation {rotation.Key} does not support current job {current}; selection rejected.");
+            return false;
+        }
+        // 模式分离：PvP 模式只允许选 Kind=PvP 的 rotation，PvE 模式只允许选 PvE rotation。
+        var isPvp = CurrentPvpMode();
+        if (!SupportsMode(rotation, isPvp))
+        {
+            CoreLogger.Warning($"Rotation {rotation.Key} kind={rotation.Kind} does not match current mode {(isPvp ? "PvP" : "PvE")}; selection rejected.");
             return false;
         }
         var previous = _currentRotation;
@@ -547,8 +582,8 @@ public sealed class RotationManager : IDisposable
             InvokeLifecycle(previous, PackageCallbackKind.Exit, previous.Rotation.OnExit);
         SetCurrentRotation(rotation);
         if (persist)
-            SaveSelectedRotation(rotation.Key);
-        CoreLogger.Info($"ACR rotation selected: key={rotation.Key} folder={rotation.FolderName} job={current} persisted={persist}");
+            SaveSelectedRotation(rotation);
+        CoreLogger.Info($"ACR rotation selected: key={rotation.Key} folder={rotation.FolderName} job={current} kind={rotation.Kind} persisted={persist}");
         return true;
     }
     // 挑一个 rotation 顶上（只在当前没有选中时动手）。
@@ -559,21 +594,43 @@ public sealed class RotationManager : IDisposable
     {
         if (_currentRotation != null)
             return;
-        // 重载已对这个职业做过选择；下一帧只在职业变化时重新尝试。
+        // 重载已对这个职业做过选择；下一帧只在职业或模式变化时重新尝试。
         _observedJob = job;
         // 未登录或本地角色尚未出现时，只加载包，不恢复上次选择，也不回退到首个职业。
         if (job is not { } current)
             return;
-        var candidates = Volatile.Read(ref _rotations).Where(rotation => SupportsJob(rotation, current)).ToArray();
+        var isPvp = CurrentPvpMode();
+        _observedPvp = isPvp;
+        var candidates = Volatile.Read(ref _rotations)
+            .Where(rotation => SupportsJob(rotation, current) && SupportsMode(rotation, isPvp))
+            .ToArray();
+        // 每种模式使用自己的持久化选择槽，切换模式不会覆盖另一模式的选择。
+        var savedKey = isPvp
+            ? _configuration.CombatRoutine.SelectedPvpRotationKey
+            : _configuration.CombatRoutine.SelectedRotationKey;
         var selected =
             (preferred is { } identity ? candidates.FirstOrDefault(rotation => rotation.Identity == identity) : null)
-            ?? candidates.FirstOrDefault(rotation => string.Equals(rotation.Key, _configuration.CombatRoutine.SelectedRotationKey, StringComparison.OrdinalIgnoreCase))
+            ?? candidates.FirstOrDefault(rotation => string.Equals(rotation.Key, savedKey, StringComparison.OrdinalIgnoreCase))
             ?? (allowCrossFolderFallback ? candidates.FirstOrDefault() : null);
         if (selected != null)
             SelectRotation(selected, false);
+        else if (candidates.Length == 0)
+            CoreLogger.Info($"No {(isPvp ? "PvP" : "PvE")} ACR rotation available for job {current}.");
     }
     private void SetCurrentRotation(LoadedRotation? rotation) { _currentRotation = rotation; _combatRoutineHost.SetCurrentRotation(rotation); _uiService.SetCurrent(rotation?.Ui); }
-    private void SaveSelectedRotation(string key) { if (_configuration.CombatRoutine.SelectedRotationKey == key) return; _configuration.CombatRoutine.SelectedRotationKey = key; _configuration.Save(_pluginInterface); }
+    private void SaveSelectedRotation(LoadedRotation rotation)
+    {
+        var settings = _configuration.CombatRoutine;
+        var isPvp = RotationModes.IsPvpKind(rotation.Kind);
+        var current = isPvp ? settings.SelectedPvpRotationKey : settings.SelectedRotationKey;
+        if (string.Equals(current, rotation.Key, StringComparison.Ordinal))
+            return;
+        if (isPvp)
+            settings.SelectedPvpRotationKey = rotation.Key;
+        else
+            settings.SelectedRotationKey = rotation.Key;
+        _configuration.Save(_pluginInterface);
+    }
 
     // 生命周期通知统一投递点：异常已在 registry 边界转为结果，失败记 Warning 不抛，保持关闭清理顺序。
     private static void InvokeLifecycle(LoadedRotation rotation, PackageCallbackKind kind, Func<LifecycleNoticeResult> callback)

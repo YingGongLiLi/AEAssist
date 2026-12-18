@@ -75,7 +75,8 @@ public sealed class CombatFramePublisher
     // 量谱钳位诊断用的职业定义查找。默认走 `JobCatalog`；测试可以注入。
     private readonly Func<JobGaugeKind, IJobDefinition?> _gaugeDefinitionResolver;
 
-    public CombatFramePublisher(ICombatFrameSnapshotSource source, TargetMemory memory, int entityCapacity = 256, int partyCapacity = 8, int statusCapacity = 512, int eventCapacity = 256, IReadOnlyList<ActionSamplerEntry>? declaredActions = null, int actionStateCapacity = 256, int enemyListCapacity = 64, int blockedTargetCapacity = 16, TargetRejectionMemory? rejections = null, Func<JobGaugeKind, IJobDefinition?>? gaugeDefinitionResolver = null)
+    // 状态容量按大战场（72 人）留足：所有 BattleChara 的状态总数可达千条级，512 会频繁触发容量溢出丢帧。
+    public CombatFramePublisher(ICombatFrameSnapshotSource source, TargetMemory memory, int entityCapacity = 256, int partyCapacity = 8, int statusCapacity = 2048, int eventCapacity = 256, IReadOnlyList<ActionSamplerEntry>? declaredActions = null, int actionStateCapacity = 256, int enemyListCapacity = 64, int blockedTargetCapacity = 16, TargetRejectionMemory? rejections = null, Func<JobGaugeKind, IJobDefinition?>? gaugeDefinitionResolver = null)
     {
         _source = source;
         _memory = memory;

@@ -106,8 +106,14 @@ internal static class SamuraiPvpOgcdRules
     }
 
     // 地天与斩铁剑的对轴窗口：斩铁剑就绪或约 4 秒内转好时才开地天（地天持续时间正好覆盖到斩铁剑转好）；
-    // 斩铁剑还早时不空放地天，留到下一波。浴血模式周围 >3 人进场是例外，直接开地天反击。
+    // 斩铁剑还早时不空放地天，留到下一波。浴血模式周围 ≥3 人进场是例外，直接开地天反击。
     private const long ChitenLeapingLeadMs = 4_000;
+    // 早天/回天进场后的地天窗口：早天入场后 3 秒内（或回天 3201 还在身上）都视为刚接敌，直接开地天反击挂崩破。
+    private const long SotenEngageWindowMs = 3_000;
+    // 早天入场判定用的敌人重心距离上限（雅尔姆）：确保人已经贴到敌群附近再开地天，不在 20 米外空放。
+    private const float SotenEngageCentroidRange = 15f;
+    // 浴血模式直接开地天的人数门槛：周围 ≥3 人（原 4 人过严，5v5/大战场小规模接敌常常凑不到）。
+    private const int BloodbathChitenCrowd = 3;
 
     // 职能判定：优先读游戏内 4486/4487/4488 标记；读不到时退回 ACR 概览的显式下拉（自动模式返回 auto）。
     private static string ResolveRoleKey(in SamuraiPvpOgcdContext ctx)
@@ -179,8 +185,10 @@ internal static class SamuraiPvpOgcdRules
             return ResolverResult.NoDecision;
         var hp = ctx.HpPercent;
         var burst = hp is <= GuardBurstHpPercent && ctx.RecentHpDropPercent >= GuardBurstDropPercent;
+        // 空间态势：正在撤退（被追着打）时同样按人群压力处理，不等第二个人贴上来才防御。
+        var retreating = ctx.Movement == SamuraiPvpMovementState.Retreating;
         var needed = hp is <= GuardHpPercent
-            || (hp is <= GuardCrowdHpPercent && (ctx.NearbyEnemies >= 2 || !ReadySelf(ctx.Frame, SelfHeal)))
+            || (hp is <= GuardCrowdHpPercent && (ctx.NearbyEnemies >= 2 || retreating || !ReadySelf(ctx.Frame, SelfHeal)))
             || burst;
         if (!needed)
             return ResolverResult.NoDecision;
@@ -323,9 +331,13 @@ internal static class SamuraiPvpOgcdRules
         if (purifyAt is not { } purifyUsed || purifyUsed < guardSince)
         {
             // 第二步：防御结束后仍在危险里，主动交净化续免控（不等身上出现异常状态）。
-            return ReadySelf(frame, Purify)
-                ? OgcdSelfIdle(Purify)
-                : ResolverResult.NoDecision;
+            if (ReadySelf(frame, Purify))
+                return OgcdSelfIdle(Purify);
+            // 净化在冷却/没有充能时不能就此断链：改用明镜止水接 3 秒免控（同时接天道雪月花），
+            // 否则防御一结束就裸奔，下一轮控制必吃满。
+            if (Ready(frame, Meikyo, out var fallbackResolved) && fallbackResolved == MeikyoId)
+                return OgcdSelfIdle(Meikyo);
+            return ResolverResult.NoDecision;
         }
 
         // 第三步：净化免控 3 秒快结束且仍在危险里，切明镜止水续 3 秒免控。
@@ -348,21 +360,34 @@ internal static class SamuraiPvpOgcdRules
             return ResolverResult.NoDecision;
         if (ctx.NearbyEnemies < 1)
             return ResolverResult.NoDecision;
-        // 浴血模式早天进场后，周围 >3 人直接开地天反击，靠挨打回血并给敌人挂崩破（不受斩铁剑冷却门控）。
+        // 浴血模式早天进场后，周围 ≥3 人直接开地天反击，靠挨打回血并给敌人挂崩破（不受斩铁剑冷却门控）。
         var roleKey = ResolveRoleKey(in ctx);
-        var bloodbathCrowd = ctx.NearbyEnemies >= 4
+        var bloodbathCrowd = ctx.NearbyEnemies >= BloodbathChitenCrowd
             && roleKey == SamuraiPvpSettings.RoleActionBloodbath;
+        // 早天（29532）入场 / 身上带着回天（3201）：刚接敌就开地天，让 4 秒反击窗口覆盖接敌第一轮集火，
+        // 反击给攻击者挂崩破后再接斩铁剑。这是「早天入场要开地天」的主路径，不再等斩铁剑转好。
+        var sotenEngage = (ctx.HasEcho
+                || FrameQuery.RecentlyUsedAction(ctx.Frame, Soten.Key, SotenEngageWindowMs))
+            && ctx.EnemyCentroidDistance <= SotenEngageCentroidRange;
         // 其它情况不再「好了就放」：斩铁剑未就绪且不在约 4 秒窗口内时留着地天，等斩铁剑快转好再开，
         // 让 4 秒反击窗口完整覆盖到斩铁剑可斩的时机。自动斩铁剑关闭/暂停时不按斩铁剑对轴，恢复原判定。
+        // 自动斩铁剑关闭/暂停时不按斩铁剑对轴，恢复原判定（低血/人多即开）。
         var leapingSync = SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoLeapingLb, true)
             && !ctx.LeapingPaused;
-        if (!bloodbathCrowd && leapingSync && !LeapingReadyOrDueSoon(ctx.Frame))
-            return ResolverResult.NoDecision;
-        if (!(bloodbathCrowd || ctx.HpPercent is <= LowPlayerHpPercent || ctx.NearbyEnemies >= 2))
+        var leapingAligned = !leapingSync || LeapingReadyOrDueSoon(ctx.Frame);
+        if (!sotenEngage && !bloodbathCrowd
+            && !(leapingAligned && (ctx.HpPercent is <= LowPlayerHpPercent || ctx.NearbyEnemies >= 2)))
             return ResolverResult.NoDecision;
         if (!Ready(ctx.Frame, Chiten, out var resolved) || resolved != ChitenId)
             return ResolverResult.NoDecision;
         return OgcdSelf(Chiten);
+    }
+
+    /// <summary>评估地天规则本身是否会在本帧出手（供 GCD 通道让位：早天入场当帧先让 oGCD 落下地天再打回天三式）。</summary>
+    internal static bool TryEvaluateChiten(in SamuraiPvpOgcdContext ctx, out ResolverResult result)
+    {
+        result = EvaluateChiten(in ctx);
+        return result.Outcome == ResolverOutcome.Execute;
     }
 
     // 2. 残心（41577）：地天反击触发后的强力回复与伤害；8 米扇形 AoE，附近有地天敌方武士时停手。
@@ -390,9 +415,9 @@ internal static class SamuraiPvpOgcdRules
     {
         if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoMeikyo, true))
             return ResolverResult.NoDecision;
-        // 人多时明镜止水只作为净化的平替留在自保链里（RulePurifyMeikyo），不主动开它去触发输出；
-        // 周围不多时才主动开启接天道雪月花。
-        if (ctx.NearbyEnemies >= 3 && !ctx.HasPurifyableDebuff)
+        // 人多时明镜止水不主动开去触发输出（留给净化做平替，见 RulePurifyMeikyo）；
+        // 但净化在冷却/没有充能时，它就是唯一的免控底牌，此时即使人多也主动开出来顶控并接天道雪月花。
+        if (ctx.NearbyEnemies >= 3 && !ctx.HasPurifyableDebuff && ReadySelf(ctx.Frame, Purify))
             return ResolverResult.NoDecision;
         if (ctx.HasTendoProc || ctx.HasMeikyoFinisherPending)
             return ResolverResult.NoDecision;
@@ -421,6 +446,9 @@ internal static class SamuraiPvpOgcdRules
         // 明镜止水/天道雪月花与回返窗口内不放早天：先让明镜止水直接接出终结+回返，
         // 否则早天会在两者之间插队（实测把终结推迟 0.7–1.3 秒，还把回天拖到 10 秒快过期才用掉）。
         if (ctx.HasTendoProc || ctx.HasMeikyoFinisherPending)
+            return ResolverResult.NoDecision;
+        // 空间态势：正在远离敌群撤退时不自动早天掉头冲回去，避免把脱战变成送头。
+        if (ctx.Movement == SamuraiPvpMovementState.Retreating)
             return ResolverResult.NoDecision;
         if (ctx.Target is not { } target
             || ctx.Distance is not { } distance

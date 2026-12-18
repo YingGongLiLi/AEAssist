@@ -11,6 +11,7 @@ internal static class SamuraiPvpGcdRules
 {
     internal const string RuleChitenHold = "sam.pvp.gcd.chiten-hold";
     internal const string RuleSelfSaveYield = "sam.pvp.gcd.self-save-yield";
+    internal const string RuleChitenEngageYield = "sam.pvp.gcd.chiten-engage-yield";
     internal const string RuleKaeshi = "sam.pvp.gcd.kaeshi";
     internal const string RuleStunOgi = "sam.pvp.gcd.stun-oginamikiri";
     internal const string RuleOgi = "sam.pvp.gcd.oginamikiri";
@@ -41,9 +42,10 @@ internal static class SamuraiPvpGcdRules
 
         if (ctx.HasTendoProc)
         {
-            // 天道雪月花（41454）需读条：移动中、宿主暂缓读条或刚被打断的退避期内不提交。
+            // 天道雪月花（41454）需读条：移动中、刚移动过尚未停稳、宿主暂缓读条或刚被打断的退避期内不提交。
             // 否则会被 Movement/受控取消 → ready=False/suppressed → 每帧重试，形成死循环卡住动画锁与窗口。
-            if (ctx.CastBackoff || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)
+            // 实战中天道 proc 在起手瞬间就被消耗，读条一旦被移动打断整套明镜连招（41454→41455）直接作废。
+            if (ctx.CastBackoff || ctx.CastUnstable || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)
                 return ResolverResult.NoDecision;
             return ReadyHostile(ctx.Frame, MeikyoFinisher, target, distance, OgiRange, out _)
                 ? GcdOnTarget(MeikyoFinisher, target)
@@ -96,7 +98,7 @@ internal static class SamuraiPvpGcdRules
             return ResolverResult.NoDecision;
         if (resolved == OgiNamikiriId)
         {
-            if (ctx.CastBackoff || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)
+            if (ctx.CastBackoff || ctx.CastUnstable || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)
                 return ResolverResult.NoDecision;
             // 起手前先让刀背击打（oGCD）落下：GCD 先于 oGCD 求值，若不主动让位，奥义斩浪会在同一帧抢在刀背击打前读出。
             // 刀背击打进入 CD 后，只有目标不在读条且没有出范围趋势时才重新起手，降低 1.5 秒读条被打断的风险。

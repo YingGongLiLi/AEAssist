@@ -1708,6 +1708,40 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void SelfSaveChainFallsBackToMeikyoWhenPurifyUnavailable()
+    {
+        // 防御已结束、仍在危险里但净化不可用（冷却/没蓝）：不断链，改用明镜止水接 3 秒免控。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions:
+            [
+                State(Purify, PurifyId, isUsable: false, isOffCooldown: true, isResourceSufficient: false),
+                State(Meikyo, MeikyoId),
+            ],
+            sampledAtMs: 10_000,
+            history: History((Leaping, 5_000), (Guard, 6_000)));
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfSave, ruleId);
+        Assert.Equal(Meikyo.Key, result.Intent.ActionKey);
+
+        // 净化与明镜都不可用时保持 NoDecision（不空转）。
+        var bothUnavailable = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(5, 0, 0))],
+            actions:
+            [
+                State(Purify, PurifyId, isUsable: false, isOffCooldown: false),
+                State(Meikyo, MeikyoId, isUsable: false, isOffCooldown: false),
+            ],
+            sampledAtMs: 10_000,
+            history: History((Leaping, 5_000), (Guard, 6_000)));
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            new SamuraiPvpPolicy().Ogcd(bothUnavailable, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
     public void SelfSaveChainSwitchesToMeikyoNearPurifyExpiry()
     {
         // 净化免控 3 秒快结束（已过 2.5 秒）且仍在危险里：切明镜止水续免控。
@@ -2611,6 +2645,139 @@ public sealed class SamuraiPvpPolicyTests
         var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
         Assert.Equal(ResolverOutcome.Execute, result.Outcome);
         Assert.Equal(SamuraiPvpOgcdRules.RuleChiten, ruleId);
+    }
+
+    [Fact]
+    public void ChitenOpensOnSotenEngageAndGcdYieldsToIt()
+    {
+        // 早天入场：身上带 3201 回天且已贴到敌群（重心 4 米 ≤ 15 米），斩铁剑还早也立刻开地天，
+        // 且 GCD 通道让位给 oGCD 通道先落地下天，不让回天三式/连击抢走 GCD 周期。
+        var enemies = new[] { EnemyPlayer(EnemyA, new Vector3(4, 0, 0)) };
+        var actions = new[]
+        {
+            State(Chiten, ChitenId),
+            State(Leaping, LeapingId, isUsable: false, isOffCooldown: false, cooldownRemainingMs: 12_000),
+            State(Yukikaze, YukikazeId),
+        };
+        var engage = BuildFrame(
+            enemies: enemies,
+            statuses: [SelfStatus(EchoStatusId)],
+            actions: actions,
+            window: IdleWindow());
+        var policy = new SamuraiPvpPolicy();
+
+        var gcd = policy.Gcd(engage, new ResolverContext(1, default), out var gcdRule);
+        Assert.Equal(ResolverOutcome.StopLane, gcd.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleChitenEngageYield, gcdRule);
+
+        var ogcd = policy.Ogcd(engage, new ResolverContext(1, default), out var ogcdRule);
+        Assert.Equal(ResolverOutcome.Execute, ogcd.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleChiten, ogcdRule);
+        Assert.Equal(Chiten.Key, ogcd.Intent.ActionKey);
+
+        // 没有回天也没有早天记录时，同样贴脸且斩铁剑还早：不开地天，GCD 正常打连击。
+        var noEngage = BuildFrame(
+            enemies: enemies,
+            actions: actions,
+            window: IdleWindow());
+        var combo = new SamuraiPvpPolicy().Gcd(noEngage, new ResolverContext(1, default), out var comboRule);
+        Assert.Equal(ResolverOutcome.Execute, combo.Outcome);
+        Assert.Equal(Yukikaze.Key, combo.Intent.ActionKey);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, comboRule);
+    }
+
+    [Fact]
+    public void ChitenHoldStopsGcdComboWhenLeapingIsReady()
+    {
+        // PvP 斩铁剑是极限技：就绪时 IsUsable=true 而冷却恒为 0，旧逻辑只认 (0,4000] 冷却残值导致蓄势永不触发。
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions:
+            [
+                State(Leaping, LeapingId),
+                State(Yukikaze, YukikazeId),
+            ]);
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.StopLane, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleChitenHold, ruleId);
+        Assert.True(policy.IsChitenHoldActive);
+    }
+
+    [Fact]
+    public void FinisherCastWaitsUntilPlayerIsStationary()
+    {
+        // 移动中不起手读条：41454 起手瞬间消耗天道 proc，被移动打断等于整套明镜连招作废。
+        var statuses = new[] { SelfStatus(TendoProcStatusId) };
+        var actions = new[]
+        {
+            State(MeikyoFinisher, MeikyoFinisherId),
+            State(Yukikaze, YukikazeId),
+        };
+        var policy = new SamuraiPvpPolicy();
+
+        var moving = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: statuses,
+            actions: actions,
+            sampledAtMs: 1_000,
+            isMoving: true);
+        var movingResult = policy.Gcd(moving, new ResolverContext(1, default), out _);
+        Assert.NotEqual(MeikyoFinisher.Key, movingResult.Intent.ActionKey);
+
+        // 刚停下不足 200ms：仍视为未停稳，不起手。
+        var justStopped = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: statuses,
+            actions: actions,
+            sampledAtMs: 1_100);
+        var justStoppedResult = policy.Gcd(justStopped, new ResolverContext(1, default), out _);
+        Assert.NotEqual(MeikyoFinisher.Key, justStoppedResult.Intent.ActionKey);
+
+        // 停稳超过 200ms：立刻起手天道雪月花。
+        var settled = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: statuses,
+            actions: actions,
+            sampledAtMs: 1_250);
+        var settledResult = policy.Gcd(settled, new ResolverContext(1, default), out var settledRule);
+        Assert.Equal(ResolverOutcome.Execute, settledResult.Outcome);
+        Assert.Equal(MeikyoFinisher.Key, settledResult.Intent.ActionKey);
+        Assert.Equal(SamuraiPvpGcdRules.RuleKaeshi, settledRule);
+    }
+
+    [Fact]
+    public void MeikyoOpensInCrowdWhenPurifyIsUnavailable()
+    {
+        // 人多（≥3）时明镜留给净化做平替：净化可用就不主动开；
+        // 净化在冷却/没蓝时它是唯一免控底牌，主动开出来顶控并接天道雪月花。
+        var enemies = new[]
+        {
+            EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+            EnemyPlayer(EnemyB, new Vector3(5, 0, 0)),
+            EnemyPlayer(EnemyC, new Vector3(6, 0, 0)),
+        };
+        var purifyReady = BuildFrame(
+            enemies: enemies,
+            actions: [State(Purify, PurifyId), State(Meikyo, MeikyoId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            new SamuraiPvpPolicy().Ogcd(purifyReady, new ResolverContext(1, default), out _).Outcome);
+
+        var purifyUnavailable = BuildFrame(
+            enemies: enemies,
+            actions:
+            [
+                State(Purify, PurifyId, isUsable: false, isOffCooldown: true, isResourceSufficient: false),
+                State(Meikyo, MeikyoId),
+            ],
+            sampledAtMs: 2_000);
+        var result = new SamuraiPvpPolicy().Ogcd(
+            purifyUnavailable, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleMeikyo, ruleId);
+        Assert.Equal(Meikyo.Key, result.Intent.ActionKey);
     }
 
     [Fact]

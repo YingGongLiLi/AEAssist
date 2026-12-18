@@ -19,7 +19,8 @@ internal readonly ref struct SamuraiPvpGcdContext
         bool castBackoff,
         bool targetCasting = false,
         bool targetLeavingRange = false,
-        bool stunWillFire = false)
+        bool stunWillFire = false,
+        bool castUnstable = false)
     {
         Frame = frame;
         Context = context;
@@ -35,6 +36,7 @@ internal readonly ref struct SamuraiPvpGcdContext
         TargetCasting = targetCasting;
         TargetLeavingRange = targetLeavingRange;
         StunWillFire = stunWillFire;
+        CastUnstable = castUnstable;
     }
 
     public readonly ICombatFrame Frame;
@@ -54,6 +56,8 @@ internal readonly ref struct SamuraiPvpGcdContext
     public readonly bool TargetLeavingRange;
     /// <summary>本帧 oGCD 通道会落下刀背击打（就绪、5 米内且目标未处于踉跄）：奥义斩浪先让位给刀背击打。</summary>
     public readonly bool StunWillFire;
+    /// <summary>玩家刚移动过（尚未停稳）：此时起手读条会被移动立刻打断并浪费掉天道 proc，先不起手。</summary>
+    public readonly bool CastUnstable;
 }
 
 /// <summary>武士 PvP oGCD 规则所需的本帧只读上下文（不跨帧保留）。</summary>
@@ -90,7 +94,8 @@ internal readonly ref struct SamuraiPvpOgcdContext
         bool targetCasting = false,
         bool targetLeavingRange = false,
         bool stunReady = false,
-        long guardRemainingMs = 0)
+        long guardRemainingMs = 0,
+        float enemyCentroidDistance = float.MaxValue)
     {
         Frame = frame;
         Context = context;
@@ -123,6 +128,7 @@ internal readonly ref struct SamuraiPvpOgcdContext
         TargetLeavingRange = targetLeavingRange;
         StunReady = stunReady;
         GuardRemainingMs = guardRemainingMs;
+        EnemyCentroidDistance = enemyCentroidDistance;
     }
 
     public readonly ICombatFrame Frame;
@@ -163,4 +169,6 @@ internal readonly ref struct SamuraiPvpOgcdContext
     public readonly bool StunReady;
     /// <summary>防御状态剩余毫秒（敏捷补位用）。</summary>
     public readonly long GuardRemainingMs;
+    /// <summary>到敌群重心的距离（雅尔姆；20 米内无敌人时为 float.MaxValue）：用于判断是否真的贴到敌群。</summary>
+    public readonly float EnemyCentroidDistance;
 }

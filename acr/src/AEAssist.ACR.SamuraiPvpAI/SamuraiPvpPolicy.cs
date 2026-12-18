@@ -26,6 +26,10 @@ internal sealed class SamuraiPvpPolicy
     private const long CastInterruptBackoffMs = 1_200;
     // 读条至少被观察到这么久才判定"被打断"，排除排队提交/读条刚开始一帧的采样抖动。
     private const long CastInterruptObserveMs = 150;
+    // 起手读条前要求玩家已停稳的时间：PvP 天道雪月花/奥义斩浪读条 1.5 秒，移动立刻打断，
+    // 而天道 proc 在起手瞬间就被消耗，读条被打断等于整套明镜连招作废。单帧 IsMoving=false 常是移动间隙的抖动，
+    // 要求连续停稳这么久才起手，避免"起手即断"。
+    private const long CastStationaryMs = 200;
     // 同一 oGCD 动作提交后到游戏原生冷却/状态生效前的几帧（日志实测 300ms 级）会反复返回同一 Execute，
     // 导致宿主重复校验被拒、复盘同动作刷屏；同动作 400ms 内只放行第一次，等原生状态确认。
     private const long OgcdSameActionDebounceMs = 400;
@@ -53,6 +57,7 @@ internal sealed class SamuraiPvpPolicy
     private uint _trackedCastActionId;
     private long _trackedCastStartMs = long.MinValue;
     private long _castBackoffUntilMs = long.MinValue;
+    private long _lastMovingAtMs = long.MinValue;
     private ulong _trackedTargetObjectId;
     private float _lastTargetDistance = float.MaxValue;
     private long _lastTargetAtMs = long.MinValue;
@@ -108,6 +113,7 @@ internal sealed class SamuraiPvpPolicy
         _trackedCastActionId = 0;
         _trackedCastStartMs = long.MinValue;
         _castBackoffUntilMs = long.MinValue;
+        _lastMovingAtMs = long.MinValue;
         _trackedTargetObjectId = 0;
         _lastTargetDistance = float.MaxValue;
         _lastTargetAtMs = long.MinValue;
@@ -159,10 +165,29 @@ internal sealed class SamuraiPvpPolicy
             _castBackoffUntilMs = now + CastInterruptBackoffMs;
     }
 
+    /// <summary>跟踪玩家移动时刻（Gcd/Ogcd/Pull 入口都调用），用于读条前确认已停稳。</summary>
+    private void TrackMovement(ICombatFrame frame)
+    {
+        if (frame.Player.IsMoving == true)
+            _lastMovingAtMs = frame.Header.SampledAtMs;
+    }
+
+    // 玩家是否刚移动过（尚未停稳够 CastStationaryMs）：读条类动作此时不起手。
+    private bool IsCastUnstable(ICombatFrame frame)
+    {
+        if (frame.Player.IsMoving == true)
+            return true;
+        if (_lastMovingAtMs == long.MinValue)
+            return false;
+        var elapsed = frame.Header.SampledAtMs - _lastMovingAtMs;
+        return elapsed > 0 && elapsed < CastStationaryMs;
+    }
+
     /// <summary>评估 GCD 队列：基础连击、回天三式、奥义斩浪、明镜止水终结与回返。</summary>
     public ResolverResult Gcd(ICombatFrame frame, IResolverContext context, out string? matchedRuleId)
     {
         // 先更新读条打断跟踪，使本帧及后续帧的读条规则能吃到退避窗口。
+        TrackMovement(frame);
         TrackCastInterrupt(frame);
 
         if (!SamuraiPvpTargeting.InPvpCombat(frame) || IsDefensiveHold(frame))
@@ -194,10 +219,21 @@ internal sealed class SamuraiPvpPolicy
         // 而不是让连击/回返/蓄势停手把自愈等保命压在后面。自保技能交完后蓄势条件仍成立会重新开窗。
         // 只在宿主当前真的能提交 oGCD（有插槽或空闲窗口）时才让路：若本周期插槽已用尽且 GCD 未转好，
         // 让路只会让 GCD 与 oGCD 两个通道都出不了动作，卡死到下一周期（而下一周期要靠 GCD 才能开启）。
-        if ((window.CanSubmitOgcd || window.CanSubmitIdleOgcd) && ShouldYieldToSelfSave(frame, context))
+        var ogcdWindowOpen = window.CanSubmitOgcd || window.CanSubmitIdleOgcd;
+        if (ogcdWindowOpen && ShouldYieldToSelfSave(frame, context))
         {
             RevokeChitenHold();
             matchedRuleId = SamuraiPvpGcdRules.RuleSelfSaveYield;
+            return ResolverResult.StopLane;
+        }
+
+        // 地天入场让位：GCD 就绪且本帧地天会出手（早天/回天入场、斩铁剑对轴或低血/人多）时，
+        // 先让 oGCD 通道把地天落下来。否则 GCD 通道先打回天三式/连击会短路整个 oGCD 队列，
+        // 地天被推迟一整个 GCD 周期（约 2.2 秒），接敌第一轮集火正好落在没有地天的空窗里。
+        if (ogcdWindowOpen
+            && SamuraiPvpOgcdRules.TryEvaluateChiten(BuildChitenYieldContext(frame, context), out _))
+        {
+            matchedRuleId = SamuraiPvpGcdRules.RuleChitenEngageYield;
             return ResolverResult.StopLane;
         }
 
@@ -233,6 +269,7 @@ internal sealed class SamuraiPvpPolicy
             hasNearbyChitenEnemy: SamuraiPvpTargeting.HasNearbyChitenEnemy(
                 frame, SamuraiPvpTargeting.ChitenAoeAvoidRange),
             castBackoff: frame.Header.SampledAtMs < _castBackoffUntilMs,
+            castUnstable: IsCastUnstable(frame),
             targetCasting: target is { } castingTarget && SamuraiPvpTargeting.IsCasting(castingTarget),
             targetLeavingRange: TrackTargetLeaving(frame, target, distance),
             // 刀背击打由 oGCD 通道施放；GCD 先求值，这里要判断它本帧会不会真的落下，才能让奥义斩浪先腾位。
@@ -255,6 +292,7 @@ internal sealed class SamuraiPvpPolicy
     /// <summary>评估 oGCD 队列：自动斩铁剑、残心、地天、明镜止水、早天、刀背击打与职能技能。</summary>
     public ResolverResult Ogcd(ICombatFrame frame, IResolverContext context, out string? matchedRuleId)
     {
+        TrackMovement(frame);
         // 防御/圣灵药读条期间暂停所有输出；PvP 区域内即使未进战也允许评估自动冲刺（赶路用），
         // 其余规则在 EvaluateSprintOnly 之外的完整链里才会评估（由各规则自行检查目标/敌人）。
         if (!SamuraiPvpTargeting.IsPvpSamurai(frame) || IsDefensiveHold(frame))
@@ -286,6 +324,7 @@ internal sealed class SamuraiPvpPolicy
         var hpDrop = TrackHpDrop(frame, hpPercent);
         // 与 GCD 通道共用同一个蓄势判定（同一帧内幂等）：蓄势期间只放斩铁剑与保命链。
         var chitenHold = ShouldChitenHold(frame, context);
+        var spatial = _spatial.Update(frame);
 
         var ctx = new SamuraiPvpOgcdContext(
             frame,
@@ -312,16 +351,17 @@ internal sealed class SamuraiPvpPolicy
             smiteDistance: smite?.Distance,
             hasPurifyableDebuff: SamuraiPvpTargeting.HasPurifyableDebuff(frame),
             useRoleActionContainer: SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.RoleActionContainer, true),
-            movement: _spatial.Update(frame).Movement,
-            nearbyAllies: _spatial.Snapshot.NearbyAllies,
-            enemiesAhead: _spatial.Snapshot.EnemiesAhead,
+            movement: spatial.Movement,
+            nearbyAllies: spatial.NearbyAllies,
+            enemiesAhead: spatial.EnemiesAhead,
             roleSelection: SamuraiPvpTargeting.RoleSelectionStatus(frame),
             comboStage: SamuraiPvpTargeting.ComboStage(frame),
             targetCasting: target is { } castingTarget && SamuraiPvpTargeting.IsCasting(castingTarget),
             targetLeavingRange: TrackTargetLeaving(frame, target, distance),
             stunReady: FrameQuery.ActionReadyForExplicitTarget(frame, Stun.Key),
             guardRemainingMs: SamuraiPvpTargeting.TryGetSelfStatusRemainingMs(
-                frame, SamuraiPvpActions.GuardStatusId, out var guardRemaining) ? guardRemaining : 0);
+                frame, SamuraiPvpActions.GuardStatusId, out var guardRemaining) ? guardRemaining : 0,
+            enemyCentroidDistance: spatial.EnemyCentroidDistance);
 
         var result = SamuraiPvpOgcdRules.Evaluate(in ctx, out matchedRuleId);
         var now = frame.Header.SampledAtMs;
@@ -496,9 +536,20 @@ internal sealed class SamuraiPvpPolicy
             _chitenHoldStartMs = long.MinValue;
             return false;
         }
-        // 斩铁剑已经转好时不蓄势：按用户口径"好了就放"。只有还有约 4 秒才转好，才停手等地天继续挂崩破。
+        // 斩铁剑已经就绪或约 4 秒内转好时进入蓄势窗口。
+        // PvP 斩铁剑是极限技：靠极限槽而非冷却，槽满时 Ready 为真而 CooldownRemainingMs 恒为 0；
+        // 旧条件只认 (0, 4000] 的冷却残值，实战里永远不成立（蓄势停手成了死代码）。这里把「已就绪」也算进来。
+        var leapingReady = Ready(frame, Leaping, out _);
         var leapingCooldownMs = Math.Max(0, FrameQuery.Action(frame, Leaping.Key)?.CooldownRemainingMs ?? 0);
-        if (leapingCooldownMs <= 0 || leapingCooldownMs > ChitenHoldApproachMs)
+        var leapingDue = leapingReady || (leapingCooldownMs > 0 && leapingCooldownMs <= ChitenHoldApproachMs);
+        if (!leapingDue)
+        {
+            _chitenHoldStartMs = long.MinValue;
+            return false;
+        }
+        var now = frame.Header.SampledAtMs;
+        // 刚斩完（安全停/间隔锁内）不蓄势：这一刀已经把崩破兑现，接下来该自保/连击，不该原地停手。
+        if (_lastLeapingAtMs != long.MinValue && now - _lastLeapingAtMs < ChitenHoldMaxMs)
         {
             _chitenHoldStartMs = long.MinValue;
             return false;
@@ -511,7 +562,6 @@ internal sealed class SamuraiPvpPolicy
             return false;
         }
 
-        var now = frame.Header.SampledAtMs;
         if (_chitenHoldStartMs == long.MinValue)
         {
             // 首次满足条件：开启本轮蓄势窗口，抓住这一帧开始停手。
@@ -527,6 +577,42 @@ internal sealed class SamuraiPvpPolicy
             return false;
         }
         return true;
+    }
+
+    // 地天入场让位判定（GCD 通道）：用与 oGCD 通道完全相同的 EvaluateChiten 口径评估本帧地天是否会出手，
+    // 只填该规则用到的字段（人数、血量、地天/残心状态、回天、职能、空间态势、蓄势暂停）。
+    private SamuraiPvpOgcdContext BuildChitenYieldContext(ICombatFrame frame, IResolverContext context)
+    {
+        var spatial = _spatial.Update(frame);
+        return new SamuraiPvpOgcdContext(
+            frame,
+            context,
+            target: null,
+            distance: null,
+            hpPercent: FrameQuery.HpPercent(frame.Player),
+            targetHpPercent: 100,
+            nearbyEnemies: SamuraiPvpTargeting.CountNearbyEnemies(frame, SamuraiPvpTargeting.NearbyEnemyRadius),
+            recentHpDropPercent: 0,
+            hasEcho: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.EchoStatusId),
+            hasTendoProc: false,
+            hasMeikyoFinisherPending: false,
+            hasZanshinProc: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.ZanshinReadyStatusId)
+                || SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.ZanshinReadyAltStatusId)
+                || FrameQuery.Action(frame, SamuraiPvpActions.Chiten.Key)?.ResolvedId == SamuraiPvpActions.ZanshinId,
+            hasChitenBuff: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.ChitenStatusId),
+            chitenHold: false,
+            leapingPaused: _leapingLbPaused
+                || SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingPause, false),
+            leapingKillCount: 1,
+            leapingSafetyStop: false,
+            lastLeapingAtMs: _lastLeapingAtMs,
+            smiteTarget: null,
+            smiteDistance: null,
+            hasPurifyableDebuff: false,
+            useRoleActionContainer: false,
+            movement: spatial.Movement,
+            roleSelection: SamuraiPvpTargeting.RoleSelectionStatus(frame),
+            enemyCentroidDistance: spatial.EnemyCentroidDistance);
     }
 
     // 斩铁剑最高优先级评估（GCD 通道复用 oGCD 规则）：只填斩铁剑判定所需的字段，其余保持默认。
@@ -594,10 +680,15 @@ internal sealed class SamuraiPvpPolicy
         _lastLeapingDiagAtMs = now;
         var window = frame.ExecutionWindow;
         var lockElapsed = ctx.LastLeapingAtMs == long.MinValue ? -1 : now - ctx.LastLeapingAtMs;
+        // 把 EvaluateLeapingLb 里会让它放弃的几道门也记下来：就绪与否、主目标是否在地天溅射里、
+        // 以及目标能否被斩铁剑命中；否则只看到 kills≥need 却 rule=none 无法区分卡在哪一步。
         _log.Info(
             $"SamuraiPvp leaping diag: target={candidate.Target.ObjectId} hp={candidate.TargetHpPercent}% "
             + $"cut={candidate.CutPercent}% finisher={candidate.FinisherKill} kills={candidate.KillCount} "
-            + $"need={ctx.LeapingKillCount} paused={ctx.LeapingPaused} hold={ctx.ChitenHold} "
+            + $"need={ctx.LeapingKillCount} role={ctx.RoleSelection} ready={ReadyEnemy(frame, Leaping, out _)} "
+            + $"splashChiten={HasChitenEnemyInLeapingSplash(frame, candidate.Target)} "
+            + $"reach={TargetQuery.CanReach(frame, Leaping.Key, candidate.Target.ObjectId, true)} "
+            + $"paused={ctx.LeapingPaused} hold={ctx.ChitenHold} "
             + $"marks={SamuraiPvpTargeting.CountOurMarksInLeapingRange(frame)} lockElapsed={lockElapsed} "
             + $"window[remain={window.GcdRemainingMs} gcd={window.CanSubmitGcd} ogcd={window.CanSubmitOgcd} "
             + $"idle={window.CanSubmitIdleOgcd} weaves={window.WeavesThatFit}] "

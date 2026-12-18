@@ -343,12 +343,23 @@ internal sealed class MemApiCombatFrameSnapshotSource(
 
         var nowMs = clock is not null ? clock.ElapsedMs : 0L;
         _currentStatuses.Clear();
+        // 自身状态优先级最高：大战场（72 人）里所有 BattleChara 的状态总数可能超过帧缓冲容量，
+        // 容量耗尽时只截断别人的状态，不能把自己的（净化/明镜/地天/崩破判定全靠它）挤掉。
+        var localPlayerId = objectTable.LocalPlayer?.EntityId ?? 0;
+        var prioritizeLocal = localPlayerId is > 0 and not 0xE0000000;
         if (_battleCharasCaptured)
         {
             try
             {
+                if (prioritizeLocal && _entityIdToBattleChara.TryGetValue((uint)localPlayerId, out var localBattle))
+                    CopyCharacterStatuses(localBattle, destination, ref count);
                 for (var index = 0; index < _frameBattleCharas.Count; index++)
-                    CopyCharacterStatuses(_frameBattleCharas[index], destination, ref count);
+                {
+                    var character = _frameBattleCharas[index];
+                    if (prioritizeLocal && character.EntityId == localPlayerId)
+                        continue;
+                    CopyCharacterStatuses(character, destination, ref count);
+                }
             }
             finally
             {
@@ -360,10 +371,16 @@ internal sealed class MemApiCombatFrameSnapshotSource(
             return true;
         }
 
+        if (prioritizeLocal && objectTable.LocalPlayer is IBattleChara localCharacter)
+            CopyCharacterStatuses(localCharacter, destination, ref count);
         foreach (var gameObject in objectTable)
         {
             if (gameObject is IBattleChara character)
+            {
+                if (prioritizeLocal && character.EntityId == localPlayerId)
+                    continue;
                 CopyCharacterStatuses(character, destination, ref count);
+            }
         }
         DiffStatuses(nowMs);
         return true;
@@ -385,22 +402,26 @@ internal sealed class MemApiCombatFrameSnapshotSource(
             if (!_currentStatuses.TryGetValue(trackKey, out var existingStacks) || stacks > existingStacks)
                 _currentStatuses[trackKey] = stacks;
 
-            if (count < destination.Length)
+            // 容量已满：只停止写入与计数，不再让 count 超过目标缓冲长度。
+            // 旧实现把 count++ 放在容量判断之外，超容时 TryCopyStatuses 返回 statusCount > 512，
+            // 宿主 CombatFramePublisher 视作整帧不连贯（SkippedCapacityOverflow）直接丢帧，
+            // 大战场里会连续数秒没有任何新帧，所有策略判定都停在过期帧上。
+            if (count >= destination.Length)
+                continue;
+
+            // 可驱散是游戏 Status 表的属性，同一 StatusId 的表值不会变，按 id 记一份：
+            // 不记就等于每帧对每条状态查一次表（状态表容量是 512）。读不到表值时报 null。
+            if (!_dispellableByStatus.TryGetValue(status.StatusId, out var canDispel))
             {
-                // 可驱散是游戏 Status 表的属性，同一 StatusId 的表值不会变，按 id 记一份：
-                // 不记就等于每帧对每条状态查一次表（状态表容量是 512）。读不到表值时报 null。
-                if (!_dispellableByStatus.TryGetValue(status.StatusId, out var canDispel))
-                {
-                    canDispel = data.GetStatusCanDispel(status.StatusId);
-                    _dispellableByStatus[status.StatusId] = canDispel;
-                }
-                destination[count] = new StatusSnapshot(actorId, status.StatusId,
-                    sanitizedSource == 0 ? null : sanitizedSource, Math.Max(0, (long)(Math.Abs(status.RemainingTime) * 1000)),
-                    stacks)
-                {
-                    CanDispel = canDispel
-                };
+                canDispel = data.GetStatusCanDispel(status.StatusId);
+                _dispellableByStatus[status.StatusId] = canDispel;
             }
+            destination[count] = new StatusSnapshot(actorId, status.StatusId,
+                sanitizedSource == 0 ? null : sanitizedSource, Math.Max(0, (long)(Math.Abs(status.RemainingTime) * 1000)),
+                stacks)
+            {
+                CanDispel = canDispel
+            };
             count++;
         }
     }

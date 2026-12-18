@@ -286,6 +286,12 @@ internal static class SamuraiPvpSettings
                 sectionKey: "ai.sam.pvp.section.role",
                 descriptionKey: "ai.sam.pvp.role_action_container_hint")
             .AddChangelog(
+                "1.0.22",
+                "2026-12-18",
+                "ai.sam.pvp.changelog.1_0_22.title",
+                "ai.sam.pvp.changelog.1_0_22.debounce",
+                "ai.sam.pvp.changelog.1_0_22.soten")
+            .AddChangelog(
                 "1.0.21",
                 "2026-12-18",
                 "ai.sam.pvp.changelog.1_0_21.title",

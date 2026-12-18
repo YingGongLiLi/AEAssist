@@ -26,6 +26,9 @@ internal sealed class SamuraiPvpPolicy
     private const long CastInterruptBackoffMs = 1_200;
     // 读条至少被观察到这么久才判定"被打断"，排除排队提交/读条刚开始一帧的采样抖动。
     private const long CastInterruptObserveMs = 150;
+    // 同一 oGCD 动作提交后到游戏原生冷却/状态生效前的几帧（日志实测 300ms 级）会反复返回同一 Execute，
+    // 导致宿主重复校验被拒、复盘同动作刷屏；同动作 400ms 内只放行第一次，等原生状态确认。
+    private const long OgcdSameActionDebounceMs = 400;
 
     private readonly IGameLogHost? _log;
     private readonly SamuraiPvpRecap? _recap;
@@ -51,6 +54,8 @@ internal sealed class SamuraiPvpPolicy
     private long _lastTargetAtMs = long.MinValue;
     private long _lastTargetLeavingEvaluatedAtMs = long.MinValue;
     private bool _lastTargetLeaving;
+    private string? _lastOgcdActionKey;
+    private long _lastOgcdAtMs = long.MinValue;
 
     public SamuraiPvpPolicy(IGameLogHost? log = null, SamuraiPvpRecap? recap = null)
     {
@@ -95,6 +100,8 @@ internal sealed class SamuraiPvpPolicy
         _lastTargetAtMs = long.MinValue;
         _lastTargetLeavingEvaluatedAtMs = long.MinValue;
         _lastTargetLeaving = false;
+        _lastOgcdActionKey = null;
+        _lastOgcdAtMs = long.MinValue;
         _spatial.Reset();
         _recap?.Reset();
     }
@@ -184,7 +191,8 @@ internal sealed class SamuraiPvpPolicy
         // 地天蓄势停手：地天反击姿态期间已有人带我方崩破时，暂停 GCD 连击，让游戏停在空闲窗口，
         // 一方面给斩铁剑留出随时可插队的释放空间，另一方面地天反击可以继续给更多敌人挂崩破。
         // 注意斩铁剑优先级评估在上方已经先跑过：本帧能斩就直接斩，只有"暂时斩不了"才进入蓄势。
-        if (ShouldChitenHold(frame, context))
+        var chitenHold = ShouldChitenHold(frame, context);
+        if (chitenHold)
         {
             matchedRuleId = SamuraiPvpGcdRules.RuleChitenHold;
             return ResolverResult.StopLane;
@@ -216,10 +224,13 @@ internal sealed class SamuraiPvpPolicy
             targetCasting: target is { } castingTarget && SamuraiPvpTargeting.IsCasting(castingTarget),
             targetLeavingRange: TrackTargetLeaving(frame, target, distance),
             // 刀背击打由 oGCD 通道施放；GCD 先求值，这里要判断它本帧会不会真的落下，才能让奥义斩浪先腾位。
-            stunWillFire: target is { } stunTarget
+            // 自动刀背关闭或地天蓄势期间（oGCD 只放斩铁剑/保命/猛击）刀背不会出手，不能让奥义斩浪空等。
+            stunWillFire: SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.AutoStun, true)
+                && !chitenHold
+                && target is { } stunTarget
                 && distance is { } stunDistance
                 && stunDistance <= SamuraiPvpTargeting.StunRange
-                && FrameQuery.ActionReadyForExplicitTarget(frame, Stun.Key)
+                && ReadyEnemy(frame, Stun, out _)
                 && !SamuraiPvpTargeting.HasStatus(frame, stunTarget.ObjectId, StaggerStatusId)
                 && !stunnedByUs);
 
@@ -302,15 +313,30 @@ internal sealed class SamuraiPvpPolicy
                 frame, SamuraiPvpActions.GuardStatusId, out var guardRemaining) ? guardRemaining : 0);
 
         var result = SamuraiPvpOgcdRules.Evaluate(in ctx, out matchedRuleId);
+        var now = frame.Header.SampledAtMs;
+        // 同一 oGCD 动作在原生冷却/状态确认前会被连续帧反复选中（实测 4–26 帧）：跳过重复帧，
+        // 避免宿主重复校验失败与复盘刷屏；冷却/状态更新后照常出手。
+        if (result.Outcome == ResolverOutcome.Execute
+            && matchedRuleId is not null
+            && _lastOgcdActionKey is { } lastOgcdKey
+            && string.Equals(lastOgcdKey, result.Intent.ActionKey.Value, StringComparison.Ordinal)
+            && now - _lastOgcdAtMs >= 0
+            && now - _lastOgcdAtMs < OgcdSameActionDebounceMs)
+        {
+            matchedRuleId = null;
+            return ResolverResult.NoDecision;
+        }
         if (result.Outcome == ResolverOutcome.Execute && matchedRuleId is not null)
         {
+            _lastOgcdActionKey = result.Intent.ActionKey.Value;
+            _lastOgcdAtMs = now;
             if (string.Equals(matchedRuleId, SamuraiPvpOgcdRules.RuleLeapingLb, StringComparison.Ordinal))
-                _lastLeapingAtMs = frame.Header.SampledAtMs;
+                _lastLeapingAtMs = now;
             else if (string.Equals(matchedRuleId, SamuraiPvpOgcdRules.RuleStun, StringComparison.Ordinal)
                 && ctx.Target is { } stunnedTarget)
             {
                 _lastStunTargetObjectId = stunnedTarget.ObjectId;
-                _lastStunAtMs = frame.Header.SampledAtMs;
+                _lastStunAtMs = now;
             }
         }
         DiagnoseSmite(frame, in ctx, smite, matchedRuleId, in result);
@@ -709,7 +735,12 @@ internal sealed class SamuraiPvpPolicy
     /// </summary>
     internal static bool ReadyEnemy(ICombatFrame frame, in ActionCatalogEntry entry, out uint resolvedId)
     {
-        resolvedId = FrameQuery.Action(frame, entry.Key)?.ResolvedId ?? 0;
+        var state = FrameQuery.Action(frame, entry.Key);
+        resolvedId = state?.ResolvedId ?? 0;
+        // IsUsable=false 但 IsOffCooldown=true 且冷却残值 >0 的过渡帧（实测猛击/刀背会提前 ~300ms 报就绪）：
+        // 必须等真实冷却归零再提交，否则宿主原生校验失败、每帧重试。
+        if (state is { CooldownRemainingMs: > 0 })
+            return false;
         if (!FrameQuery.ActionReadyForExplicitTarget(frame, entry.Key))
             return false;
         if (IsPlayerActionLocked(frame))

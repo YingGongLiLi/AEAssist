@@ -418,6 +418,10 @@ internal static class SamuraiPvpOgcdRules
             return ResolverResult.NoDecision;
         if (ctx.HasEcho)
             return ResolverResult.NoDecision;
+        // 明镜止水/天道雪月花与回返窗口内不放早天：先让明镜止水直接接出终结+回返，
+        // 否则早天会在两者之间插队（实测把终结推迟 0.7–1.3 秒，还把回天拖到 10 秒快过期才用掉）。
+        if (ctx.HasTendoProc || ctx.HasMeikyoFinisherPending)
+            return ResolverResult.NoDecision;
         if (ctx.Target is not { } target
             || ctx.Distance is not { } distance
             || distance > SotenRange)
@@ -496,6 +500,10 @@ internal static class SamuraiPvpOgcdRules
             return false;
         }
         if (container.ResolvedId != SmiteId)
+            return false;
+        // 实测冷却残值 >0 时 IsUsable=False 但 IsOffCooldown 仍为真，继续放行会每帧提交被原生拒绝；
+        // 等真实冷却归零后再交容器。
+        if (FrameQuery.Action(frame, Smite.Key) is { CooldownRemainingMs: > 0 })
             return false;
         return FrameQuery.ActionReadyForExplicitTarget(frame, Smite.Key);
     }

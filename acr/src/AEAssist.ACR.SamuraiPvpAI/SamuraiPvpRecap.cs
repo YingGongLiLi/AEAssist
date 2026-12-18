@@ -21,6 +21,9 @@ internal readonly record struct SamuraiPvpRecapEvent(
 internal sealed class SamuraiPvpRecap
 {
     private const int Capacity = 160;
+    // 宿主提交到原生冷却/状态生效前，同一动作会在连续帧被重复决策（实测 4–26 帧）；
+    // 复盘里把 500ms 内连续相同的 (Lane, Rule, Action) 合并为一次，避免 26 行猛击刷屏。
+    private const long DuplicateWindowMs = 500;
 
     private readonly SamuraiPvpRecapEvent?[] _events = new SamuraiPvpRecapEvent?[Capacity];
     private int _next;
@@ -45,13 +48,26 @@ internal sealed class SamuraiPvpRecap
         var now = frame.Header.SampledAtMs;
         if (_sessionStartMs == long.MinValue)
             _sessionStartMs = now;
+        var relativeMs = now - _sessionStartMs;
+        var laneName = lane.ToString();
+        var ruleName = ruleId ?? "unknown";
         var action = result.Intent.ActionKey.Value;
+        var normalizedAction = string.IsNullOrEmpty(action) ? "-" : action;
+        if (_count > 0
+            && _events[(_next - 1 + Capacity) % Capacity] is { } last
+            && relativeMs - last.AtMs is >= 0 and < DuplicateWindowMs
+            && string.Equals(last.Lane, laneName, StringComparison.Ordinal)
+            && string.Equals(last.Rule, ruleName, StringComparison.Ordinal)
+            && string.Equals(last.Action, normalizedAction, StringComparison.Ordinal))
+        {
+            return;
+        }
         var movement = DescribeMovement(frame);
         var item = new SamuraiPvpRecapEvent(
-            now - _sessionStartMs,
-            lane.ToString(),
-            ruleId ?? "unknown",
-            string.IsNullOrEmpty(action) ? "-" : action,
+            relativeMs,
+            laneName,
+            ruleName,
+            normalizedAction,
             FrameQuery.HpPercent(frame.Player) ?? 0,
             CountNearbyEnemies(frame, NearbyEnemyRadius),
             movement);

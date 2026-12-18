@@ -1743,7 +1743,8 @@ public sealed class SamuraiPvpPolicyTests
                 State(HiElixir, HiElixirId),
             ],
             selfHp: 30_000,
-            selfMp: 4_000);
+            selfMp: 4_000,
+            sampledAtMs: 2_000);
         var farResult = policy.Ogcd(farEnemyFrame, new ResolverContext(1, default), out var farRule);
         Assert.Equal(ResolverOutcome.Execute, farResult.Outcome);
         Assert.Equal(SamuraiPvpOgcdRules.RuleHiElixir, farRule);
@@ -2329,6 +2330,134 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void AutoSotenWaitsForMeikyoFinisherAndKaeshiWindow()
+    {
+        var enabled = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.AutoSoten] = SettingValue.FromBool(true),
+        };
+        var context = new ResolverContext(1, default, enabled);
+        var policy = new SamuraiPvpPolicy();
+
+        // 明镜止水刚开（天道预备）：先让明镜止水直接接天道雪月花，不能插早天。
+        var tendo = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(Soten, SotenId)]);
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Ogcd(tendo, context, out _).Outcome);
+
+        // 天道雪月花刚打完、回返窗口内：同样不能插早天，避免把回返推迟。
+        var kaeshiWindow = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
+            actions: [State(Soten, SotenId)],
+            sampledAtMs: 2_000,
+            history: History((MeikyoFinisher, 1_000)));
+        Assert.Equal(ResolverOutcome.NoDecision, new SamuraiPvpPolicy().Ogcd(kaeshiWindow, context, out _).Outcome);
+
+        // 窗口结束（连击回雪风起手点）后恢复自动早天。
+        var outsideWindow = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
+            actions: [State(Soten, SotenId)],
+            sampledAtMs: 7_000,
+            history: History((MeikyoFinisher, 1_000)));
+        Assert.Equal(ResolverOutcome.Execute, policy.Ogcd(outsideWindow, context, out var rule).Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSoten, rule);
+    }
+
+    [Fact]
+    public void StunWaitsForCooldownRemainingEvenWhenOffCooldownFlagIsTrue()
+    {
+        // 实测日志里刀背击打在冷却残值 300ms 时仍带 usable=False/offcd=True：必须等冷却真正归零。
+        var cooling = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            actions: [State(Stun, StunId, isUsable: false, isOffCooldown: true, cooldownRemainingMs: 300)]);
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Ogcd(cooling, new ResolverContext(1, default), out _).Outcome);
+
+        var ready = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            actions: [State(Stun, StunId)]);
+        var fire = policy.Ogcd(ready, new ResolverContext(1, default), out var rule);
+        Assert.Equal(ResolverOutcome.Execute, fire.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleStun, rule);
+    }
+
+    [Fact]
+    public void SmiteContainerWaitsForSmiteCooldown()
+    {
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(8, 0, 0), hp: 12_000)],
+            statuses: [SelfStatusPermanent(RoleSmiteSelectedStatusId)],
+            actions:
+            [
+                State(Smite, SmiteId, isUsable: false, isOffCooldown: true, cooldownRemainingMs: 300),
+                State(RoleActionContainer, SmiteId),
+            ]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            new SamuraiPvpPolicy().Ogcd(frame, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void RepeatedOgcdFrameIsDebouncedAndRecapMergesDuplicateDecisions()
+    {
+        var enabled = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.AutoSoten] = SettingValue.FromBool(true),
+        };
+        var context = new ResolverContext(1, default, enabled);
+        var first = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
+            actions: [State(Soten, SotenId)],
+            sampledAtMs: 1_000);
+        var next = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
+            actions: [State(Soten, SotenId)],
+            sampledAtMs: 1_012);
+
+        // 同一策略连续两帧返回同一 oGCD 动作：第二帧被去抖，复盘只记一次。
+        var recap = new SamuraiPvpRecap();
+        var policy = new SamuraiPvpPolicy(recap: recap);
+        Assert.Equal(ResolverOutcome.Execute, policy.Ogcd(first, context, out _).Outcome);
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Ogcd(next, context, out _).Outcome);
+        Assert.Equal(1, CountRows(recap.BuildMarkdown(), SamuraiPvpOgcdRules.RuleSoten));
+
+        // 即便决策来自不同策略实例（宿主重载等），复盘自身也合并 500ms 内相同的连续动作。
+        var merged = new SamuraiPvpRecap();
+        Assert.Equal(ResolverOutcome.Execute, new SamuraiPvpPolicy(recap: merged).Ogcd(first, context, out _).Outcome);
+        Assert.Equal(ResolverOutcome.Execute, new SamuraiPvpPolicy(recap: merged).Ogcd(next, context, out _).Outcome);
+        Assert.Equal(1, CountRows(merged.BuildMarkdown(), SamuraiPvpOgcdRules.RuleSoten));
+    }
+
+    [Fact]
+    public void OgiDoesNotYieldToStunWhenAutoStunIsOff()
+    {
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            actions: [State(OgiNamikiri, OgiNamikiriId), State(Stun, StunId)]);
+        var settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.AutoStun] = SettingValue.FromBool(false),
+        };
+        var result = new SamuraiPvpPolicy().Gcd(frame, new ResolverContext(1, default, settings), out var rule);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleOgi, rule);
+    }
+
+    private static int CountRows(string markdown, string rule)
+    {
+        var needle = $"|{rule}|";
+        var count = 0;
+        var index = 0;
+        while ((index = markdown.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += needle.Length;
+        }
+        return count;
+    }
+
+    [Fact]
     public void RecapRecordsExecutedSelfSaveRule()
     {
         var recap = new SamuraiPvpRecap();
@@ -2383,7 +2512,8 @@ public sealed class SamuraiPvpPolicyTests
         // 斩铁剑已就绪：立刻开地天准备吃反击挂崩破。
         var ready = BuildFrame(
             enemies: enemies,
-            actions: [State(Chiten, ChitenId), State(Leaping, LeapingId)]);
+            actions: [State(Chiten, ChitenId), State(Leaping, LeapingId)],
+            sampledAtMs: 2_000);
         var readyResult = policy.Ogcd(ready, new ResolverContext(1, default), out var readyRule);
         Assert.Equal(ResolverOutcome.Execute, readyResult.Outcome);
         Assert.Equal(SamuraiPvpOgcdRules.RuleChiten, readyRule);

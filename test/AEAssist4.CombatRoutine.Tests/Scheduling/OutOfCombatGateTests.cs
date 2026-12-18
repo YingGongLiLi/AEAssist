@@ -54,7 +54,7 @@ public sealed class OutOfCombatGateTests
     }
 
     // 在回调内记录帧状态，不持有宿主复用的帧视图。
-    private sealed class LaneProbe() : TestRotation(Intent(10))
+    private class LaneProbe() : TestRotation(Intent(10))
     {
         public List<(string Key, bool Proactive, bool? InCombat)> Seen { get; } = [];
         public override IReadOnlyList<ResolverRegistration> ResolverRegistrations =>
@@ -65,6 +65,35 @@ public sealed class OutOfCombatGateTests
             Seen.Add((resolverKey, frame.IsProactiveAttack, frame.Encounter.InCombat));
             return ResolverResult.NoDecision;
         }
+    }
+
+    private sealed class PvpLaneProbe() : LaneProbe
+    {
+        public override string Kind => "PvP";
+    }
+
+    [Fact]
+    public void PvpDutyOutOfCombatRunsRegularLanesWithoutProactiveAttack()
+    {
+        // PvP 对战副本（大战场等）没有脱战准备阶段：战斗标记只在首次交手后点亮，
+        // 脱战也要能主动接敌（否则循环只补冲刺、永远进不了战），且不依赖 PvE 的主动攻击开关。
+        var pvpDuty = OutOfCombat with { IsPvp = true, DutyState = DutyState.InProgress };
+        var scheduler = new CombatScheduler(new CombatRoutineSettings(), null);
+        var rotation = new PvpLaneProbe();
+        new CombatFramePublisher(new Source([], 100, pvpDuty), new TargetMemory(), eventCapacity: 16)
+            .TryPublish(frame => scheduler.ExecuteFrame(frame, State(100, gcd: 0), new Host(), rotation, true, false));
+
+        Assert.Equal(["always", "gcd"], rotation.Seen.Select(x => x.Key));
+        Assert.All(rotation.Seen, x => Assert.False(x.Proactive));
+
+        // 非副本 PvP 区域（狼狱停船场等）脱战仍只跑 Pull 准备，不主动攻击附近玩家。
+        var pvpOpen = OutOfCombat with { IsPvp = true, DutyState = DutyState.None };
+        var openScheduler = new CombatScheduler(new CombatRoutineSettings(), null);
+        var openRotation = new PvpLaneProbe();
+        new CombatFramePublisher(new Source([], 100, pvpOpen), new TargetMemory(), eventCapacity: 16)
+            .TryPublish(frame => openScheduler.ExecuteFrame(frame, State(100, gcd: 0), new Host(), openRotation, true, false));
+
+        Assert.Equal(["pull"], openRotation.Seen.Select(x => x.Key));
     }
 
     [Fact]

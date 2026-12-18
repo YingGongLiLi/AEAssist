@@ -58,14 +58,24 @@ public sealed class SamuraiPvpPolicyTests
     [Fact]
     public void PvpTrainingDummyIsTargetedOnlyAfterEnteringCombat()
     {
-        // 狼狱木桩（训练假人 NameId 541）在 PvP 区域内合法，但仍必须先进战；脱战不自动起手。
+        // 狼狱木桩（训练假人 NameId 541）在 PvP 区域内合法。
+        // 进行中的 PvP 对战副本（大战场等）里战斗标记只在首次交手后才点亮，脱战也必须能主动接敌，
+        // 否则只会补冲刺永远进不了战；非副本 PvP 区域（狼狱停船场等）脱战仍不主动起手。
         var policy = new SamuraiPvpPolicy();
         var dummy = TrainingDummy(EnemyA, new Vector3(3, 0, 0));
 
-        var idle = BuildFrame([dummy], actions: [State(Yukikaze, YukikazeId)], inCombat: false);
-        // 进战门槛在 InPvpCombat / 策略层，脱战即使目标被筛出来也不会提交任何动作。
-        Assert.False(SamuraiPvpTargeting.InPvpCombat(idle));
-        Assert.Equal(ResolverOutcome.NoDecision, policy.Gcd(idle, new ResolverContext(1, default), out _).Outcome);
+        var dutyIdle = BuildFrame([dummy], actions: [State(Yukikaze, YukikazeId)], inCombat: false);
+        Assert.False(SamuraiPvpTargeting.InPvpCombat(dutyIdle));
+        Assert.True(SamuraiPvpTargeting.CanRunPvpRotation(dutyIdle));
+        var idleResult = policy.Gcd(dutyIdle, new ResolverContext(1, default), out var idleRule);
+        Assert.Equal(ResolverOutcome.Execute, idleResult.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, idleRule);
+        Assert.Equal(Yukikaze.Key, idleResult.Intent.ActionKey);
+
+        // 非副本 PvP 区域脱战：只允许冲刺，不自动起手。
+        var openWorld = dutyIdle with { Encounter = dutyIdle.Encounter with { DutyState = DutyState.None } };
+        Assert.False(SamuraiPvpTargeting.CanRunPvpRotation(openWorld));
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Gcd(openWorld, new ResolverContext(1, default), out _).Outcome);
 
         var engaged = BuildFrame([dummy], actions: [State(Yukikaze, YukikazeId)], inCombat: true);
         Assert.True(SamuraiPvpTargeting.InPvpCombat(engaged));
@@ -2128,7 +2138,8 @@ public sealed class SamuraiPvpPolicyTests
         var inCombatDropped = BuildFrame(
             enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
             statuses: [SelfStatus(EchoStatusId)],
-            actions: [State(Dash, DashId)]);
+            actions: [State(Dash, DashId)],
+            sampledAtMs: 2_000);
         var droppedResult = policy.Ogcd(inCombatDropped, new ResolverContext(1, default), out var droppedRule);
         Assert.Equal(ResolverOutcome.Execute, droppedResult.Outcome);
         Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, droppedRule);
@@ -2139,7 +2150,8 @@ public sealed class SamuraiPvpPolicyTests
             enemies: [],
             statuses: [SelfStatus(SwiftStatusId)],
             actions: [State(Dash, DashId)],
-            inCombat: false);
+            inCombat: false,
+            sampledAtMs: 3_000);
         var swiftResult = policy.Ogcd(swiftButNoSprint, new ResolverContext(1, default), out var swiftRule);
         Assert.Equal(ResolverOutcome.Execute, swiftResult.Outcome);
         Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, swiftRule);
@@ -2149,7 +2161,8 @@ public sealed class SamuraiPvpPolicyTests
         var hasSprint = BuildFrame(
             enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
             statuses: [SelfStatus(EchoStatusId), SelfStatus(PvpSprintStatusId)],
-            actions: [State(Dash, DashId)]);
+            actions: [State(Dash, DashId)],
+            sampledAtMs: 4_000);
         Assert.Equal(
             ResolverOutcome.NoDecision,
             policy.Ogcd(hasSprint, new ResolverContext(1, default), out _).Outcome);
@@ -2578,7 +2591,7 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
-    public void ChitenWaitsUntilLeapingIsReadyOrDueSoon()
+    public void ChitenActsAsRegularMitigationUnderPressure()
     {
         var policy = new SamuraiPvpPolicy();
         var enemies = new[]
@@ -2586,40 +2599,35 @@ public sealed class SamuraiPvpPolicyTests
             EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
             EnemyPlayer(EnemyB, new Vector3(5, 0, 0)),
         };
+        var farLeaping = State(Leaping, LeapingId, isUsable: false, isOffCooldown: false, cooldownRemainingMs: 8_000);
 
-        // 斩铁剑还早（8 秒）：不「好了就放」地天，留到下一波与斩铁剑对轴。
-        var farLeaping = BuildFrame(
+        // 地天是常规减伤/反击技能：斩铁剑还早，但两名敌人贴脸时也照开，不再强制等斩铁剑对轴。
+        var pressured = BuildFrame(
             enemies: enemies,
-            actions:
-            [
-                State(Chiten, ChitenId),
-                State(Leaping, LeapingId, isUsable: false, isOffCooldown: false, cooldownRemainingMs: 8_000),
-            ]);
+            actions: [State(Chiten, ChitenId), farLeaping]);
+        var pressuredResult = policy.Ogcd(pressured, new ResolverContext(1, default), out var pressuredRule);
+        Assert.Equal(ResolverOutcome.Execute, pressuredResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleChiten, pressuredRule);
+        Assert.Equal(Chiten.Key, pressuredResult.Intent.ActionKey);
+
+        // 只有一名敌人且满血、斩铁剑还早：不空放地天。
+        var singleFullHp = BuildFrame(
+            enemies: [enemies[0]],
+            actions: [State(Chiten, ChitenId), farLeaping],
+            sampledAtMs: 2_000);
         Assert.Equal(
             ResolverOutcome.NoDecision,
-            policy.Ogcd(farLeaping, new ResolverContext(1, default), out _).Outcome);
+            new SamuraiPvpPolicy().Ogcd(singleFullHp, new ResolverContext(1, default), out _).Outcome);
 
-        // 斩铁剑约 3 秒后转好：进入 4 秒对轴窗口，开地天反伤挂崩破。
-        var dueSoon = BuildFrame(
-            enemies: enemies,
-            actions:
-            [
-                State(Chiten, ChitenId),
-                State(Leaping, LeapingId, isUsable: false, isOffCooldown: false, cooldownRemainingMs: 3_000),
-            ]);
-        var soonResult = policy.Ogcd(dueSoon, new ResolverContext(1, default), out var soonRule);
-        Assert.Equal(ResolverOutcome.Execute, soonResult.Outcome);
-        Assert.Equal(SamuraiPvpOgcdRules.RuleChiten, soonRule);
-        Assert.Equal(Chiten.Key, soonResult.Intent.ActionKey);
-
-        // 斩铁剑已就绪：立刻开地天准备吃反击挂崩破。
-        var ready = BuildFrame(
-            enemies: enemies,
-            actions: [State(Chiten, ChitenId), State(Leaping, LeapingId)],
-            sampledAtMs: 2_000);
-        var readyResult = policy.Ogcd(ready, new ResolverContext(1, default), out var readyRule);
-        Assert.Equal(ResolverOutcome.Execute, readyResult.Outcome);
-        Assert.Equal(SamuraiPvpOgcdRules.RuleChiten, readyRule);
+        // 一名敌人但血量有压力（≤80%）：地天作为减伤开出来。
+        var lowHp = BuildFrame(
+            enemies: [enemies[0]],
+            actions: [State(Chiten, ChitenId), farLeaping],
+            selfHp: 70_000,
+            sampledAtMs: 3_000);
+        var lowHpResult = new SamuraiPvpPolicy().Ogcd(lowHp, new ResolverContext(1, default), out var lowHpRule);
+        Assert.Equal(ResolverOutcome.Execute, lowHpResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleChiten, lowHpRule);
     }
 
     [Fact]

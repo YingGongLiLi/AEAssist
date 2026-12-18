@@ -190,7 +190,7 @@ internal sealed class SamuraiPvpPolicy
         TrackMovement(frame);
         TrackCastInterrupt(frame);
 
-        if (!SamuraiPvpTargeting.InPvpCombat(frame) || IsDefensiveHold(frame))
+        if (!SamuraiPvpTargeting.CanRunPvpRotation(frame) || IsDefensiveHold(frame))
         {
             matchedRuleId = null;
             return ResolverResult.NoDecision;
@@ -301,8 +301,9 @@ internal sealed class SamuraiPvpPolicy
             return ResolverResult.NoDecision;
         }
 
-        // 非战斗时只维持自动冲刺，不更新掉血采样（避免脱战治疗/区域切换被算成"骤降"）。
-        if (!SamuraiPvpTargeting.InPvpCombat(frame))
+        // 非战斗（且非进行中的 PvP 对战副本）时只维持自动冲刺，不更新掉血采样
+        // （避免脱战治疗/区域切换被算成"骤降"）。PvP 对战副本脱战也要接敌，走完整规则链。
+        if (!SamuraiPvpTargeting.CanRunPvpRotation(frame))
         {
             var sprintOnly = SamuraiPvpOgcdRules.EvaluateSprintOnly(frame, context, out matchedRuleId);
             Record(frame, ResolverLane.Ogcd, matchedRuleId, in sprintOnly);
@@ -584,15 +585,16 @@ internal sealed class SamuraiPvpPolicy
     private SamuraiPvpOgcdContext BuildChitenYieldContext(ICombatFrame frame, IResolverContext context)
     {
         var spatial = _spatial.Update(frame);
+        var hpPercent = FrameQuery.HpPercent(frame.Player);
         return new SamuraiPvpOgcdContext(
             frame,
             context,
             target: null,
             distance: null,
-            hpPercent: FrameQuery.HpPercent(frame.Player),
+            hpPercent: hpPercent,
             targetHpPercent: 100,
             nearbyEnemies: SamuraiPvpTargeting.CountNearbyEnemies(frame, SamuraiPvpTargeting.NearbyEnemyRadius),
-            recentHpDropPercent: 0,
+            recentHpDropPercent: TrackHpDrop(frame, hpPercent),
             hasEcho: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.EchoStatusId),
             hasTendoProc: false,
             hasMeikyoFinisherPending: false,

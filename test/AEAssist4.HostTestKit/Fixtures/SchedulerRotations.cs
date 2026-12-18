@@ -12,6 +12,7 @@ public class TestRotation(ActionIntent intent) : IRotationCallbackHost
 {
     public string Name => "test";
     public string Author => "test";
+    public virtual string Kind => "Combat";
     public virtual IReadOnlyList<ResolverRegistration> ResolverRegistrations => [new("resolver", ResolverLane.Ogcd)];
     public int Calls { get; private set; }
     public virtual ResolverResult Resolve(ICombatFrame frame, string resolverKey, long epoch) { Calls++; return ResolverResult.Execute(intent); }

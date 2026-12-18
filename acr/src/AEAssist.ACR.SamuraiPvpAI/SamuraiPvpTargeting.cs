@@ -64,6 +64,15 @@ internal static class SamuraiPvpTargeting
         IsPvpSamurai(frame) && frame.Encounter.InCombat == true;
 
     /// <summary>
+    /// 当前帧是否允许 PvP 循环出手：PvP 区域存活，且已进战或正处于进行中的 PvP 对战副本（大战场等）。
+    /// 对战副本里「战斗中」标记只在首次交手后才点亮：若脱战一律停手只补冲刺，就永远不会主动接敌
+    /// （死锁：不进战→不打人→进不了战）。狼狱停船场等非副本 PvP 区域脱战仍不主动攻击附近玩家。
+    /// </summary>
+    public static bool CanRunPvpRotation(ICombatFrame frame) =>
+        IsPvpSamurai(frame)
+        && (frame.Encounter.InCombat == true || frame.Encounter.DutyState == DutyState.InProgress);
+
+    /// <summary>
     /// 判定实体是否为可攻击的 PvP 目标：敌方玩家（PvP 中分类为 Friendly 且非敌对标记），
     /// 或 PvP 区域内的训练假人（狼狱木桩，NameId 541）。假人不是玩家角色，但作为测拳对象是合法的 PvP 目标；
     /// 仍需 <see cref="InPvpCombat"/> 的进战门槛，因此脱战状态下不会自动起手打木桩。

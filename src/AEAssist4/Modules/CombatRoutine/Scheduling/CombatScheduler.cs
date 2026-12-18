@@ -752,7 +752,15 @@ public sealed class CombatScheduler
         }
 
         // 双方脱战时先做 Pull 准备，主动攻击可继续运行常规队列。倒计时期间改由常规队列提交显式声明的预拉动作。
-        var playable = frame.Encounter.InCombat != false || FrameQuery.IsCurrentTargetInCombat(frame) || pullWindowOpen;
+        // PvP 对战副本（大战场等）没有脱战准备阶段：「战斗中」标记只在首次交手后才点亮，脱战若只跑 Pull 队列，
+        // PvP 循环就只会补冲刺而永远不会主动接敌（进不了战的死锁）。PvP rotation 在 PvP 副本里脱战也按可运行处理，
+        // 由 ACR 自行决定是否接敌（非副本 PvP 区域如狼狱停船场仍走 Pull，避免脱战乱打附近玩家）。
+        var pvpDuty = frame.Encounter.IsPvp == true
+            && frame.Encounter.DutyState == DutyState.InProgress
+            && rotation is not null
+            && RotationModes.IsPvpKind(rotation.Kind);
+        var playable = frame.Encounter.InCombat != false || FrameQuery.IsCurrentTargetInCombat(frame) || pullWindowOpen
+            || pvpDuty;
         var countdownRunning = frame.Encounter.CountdownRemainingMs is >= 0;
         var outOfCombat = !playable && !countdownRunning;
         if (rotation is null)

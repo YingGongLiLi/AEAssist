@@ -42,7 +42,7 @@ internal sealed class SamuraiPvpTargetSelector
             _autoSelectedObjectId = null;
             return;
         }
-        if (!SamuraiPvpTargeting.InPvpCombat(frame))
+        if (!SamuraiPvpTargeting.CanRunPvpRotation(frame))
         {
             _autoSelectedObjectId = null;
             return;

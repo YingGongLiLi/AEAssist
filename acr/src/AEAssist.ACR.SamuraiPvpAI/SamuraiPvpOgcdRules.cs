@@ -105,9 +105,9 @@ internal static class SamuraiPvpOgcdRules
         return result.Outcome == ResolverOutcome.Execute;
     }
 
-    // 地天与斩铁剑的对轴窗口：斩铁剑就绪或约 4 秒内转好时才开地天（地天持续时间正好覆盖到斩铁剑转好）；
-    // 斩铁剑还早时不空放地天，留到下一波。浴血模式周围 ≥3 人进场是例外，直接开地天反击。
-    private const long ChitenLeapingLeadMs = 4_000;
+    // 地天（29533）是常规减伤/反击技能：有人贴脸且血量有压力、人数 ≥2 或短时间掉血骤降时就开；
+    // 早天/回天进场后的窗口见下方 SotenEngage*。
+    private const int ChitenBurstDropPercent = 15;
     // 早天/回天进场后的地天窗口：早天入场后 3 秒内（或回天 3201 还在身上）都视为刚接敌，直接开地天反击挂崩破。
     private const long SotenEngageWindowMs = 3_000;
     // 早天入场判定用的敌人重心距离上限（雅尔姆）：确保人已经贴到敌群附近再开地天，不在 20 米外空放。
@@ -136,15 +136,6 @@ internal static class SamuraiPvpOgcdRules
         ctx.RoleSelection != 0
             ? ctx.RoleSelection == statusId
             : string.Equals(ResolveRoleKey(in ctx), settingRole, StringComparison.Ordinal);
-
-    // 斩铁剑是否已就绪或进入约 4 秒的地天对轴窗口。
-    private static bool LeapingReadyOrDueSoon(ICombatFrame frame)
-    {
-        if (Ready(frame, Leaping, out _))
-            return true;
-        var state = FrameQuery.Action(frame, Leaping.Key);
-        return state?.CooldownRemainingMs is > 0 and <= ChitenLeapingLeadMs;
-    }
 
     // 1. 自动净化（29056）：自身带有可解除异常状态（眩晕/加重/止步/沉默/睡眠/冻结/自然的奇迹）时立刻解控。
     private static ResolverResult EvaluatePurify(in SamuraiPvpOgcdContext ctx)
@@ -360,23 +351,22 @@ internal static class SamuraiPvpOgcdRules
             return ResolverResult.NoDecision;
         if (ctx.NearbyEnemies < 1)
             return ResolverResult.NoDecision;
-        // 浴血模式早天进场后，周围 ≥3 人直接开地天反击，靠挨打回血并给敌人挂崩破（不受斩铁剑冷却门控）。
+        // 地天（29533）本身就是常规减伤/反击技能（20 秒冷却）：平时有人贴脸、血量有压力或短时间掉血骤降就开，
+        // 不再强制等到斩铁剑就绪/快转好才开——旧逻辑把地天绑死在斩铁剑对轴上，斩铁剑还早时整段不开，
+        // 挨打时白白少一个 4 秒减伤+反伤。
+        // 浴血模式早天进场后，周围 ≥3 人直接开地天反击，靠挨打回血并给敌人挂崩破。
         var roleKey = ResolveRoleKey(in ctx);
         var bloodbathCrowd = ctx.NearbyEnemies >= BloodbathChitenCrowd
             && roleKey == SamuraiPvpSettings.RoleActionBloodbath;
         // 早天（29532）入场 / 身上带着回天（3201）：刚接敌就开地天，让 4 秒反击窗口覆盖接敌第一轮集火，
-        // 反击给攻击者挂崩破后再接斩铁剑。这是「早天入场要开地天」的主路径，不再等斩铁剑转好。
+        // 反击给攻击者挂崩破后再接斩铁剑。这是「早天入场要开地天」的主路径。
         var sotenEngage = (ctx.HasEcho
                 || FrameQuery.RecentlyUsedAction(ctx.Frame, Soten.Key, SotenEngageWindowMs))
             && ctx.EnemyCentroidDistance <= SotenEngageCentroidRange;
-        // 其它情况不再「好了就放」：斩铁剑未就绪且不在约 4 秒窗口内时留着地天，等斩铁剑快转好再开，
-        // 让 4 秒反击窗口完整覆盖到斩铁剑可斩的时机。自动斩铁剑关闭/暂停时不按斩铁剑对轴，恢复原判定。
-        // 自动斩铁剑关闭/暂停时不按斩铁剑对轴，恢复原判定（低血/人多即开）。
-        var leapingSync = SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoLeapingLb, true)
-            && !ctx.LeapingPaused;
-        var leapingAligned = !leapingSync || LeapingReadyOrDueSoon(ctx.Frame);
-        if (!sotenEngage && !bloodbathCrowd
-            && !(leapingAligned && (ctx.HpPercent is <= LowPlayerHpPercent || ctx.NearbyEnemies >= 2)))
+        var pressured = ctx.HpPercent is <= LowPlayerHpPercent
+            || ctx.NearbyEnemies >= 2
+            || ctx.RecentHpDropPercent >= ChitenBurstDropPercent;
+        if (!sotenEngage && !bloodbathCrowd && !pressured)
             return ResolverResult.NoDecision;
         if (!Ready(ctx.Frame, Chiten, out var resolved) || resolved != ChitenId)
             return ResolverResult.NoDecision;

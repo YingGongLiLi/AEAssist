@@ -19,6 +19,8 @@ internal sealed class SamuraiPvpPolicy
     // 地天蓄势停手：一次窗口最长 1.5 秒（地天反击挂崩破 + 等崩破过最小龄），避免永久停手；
     // 释放斩铁剑或窗口到点后重新计时，需重新满足"地天 + 崩破"才再次蓄势。
     private const long ChitenHoldMaxMs = 1_500;
+    // 蓄势停手要求射程内的我方崩破剩余时间在「飞行 + 蓄势等待余量」之后仍够落地。
+    private const long ChitenHoldSurviveMarginMs = 400;
     // 斩铁剑还有约 4 秒转好才进入地天蓄势窗口；转好立刻斩，超过 4 秒则正常输出不空等。
     private const long ChitenHoldApproachMs = 4_000;
     // 读条被打断后的退避窗口：宿主仅静默 500ms（CastSettleHoldMs），比 1.32/1.5 秒读条短，
@@ -584,8 +586,15 @@ internal sealed class SamuraiPvpPolicy
             return false;
         }
         // 地天反击姿态 + 范围内已有我方崩破，是"攒崩破再一刀"的场景。
+        // 崩破剩余必须够「再等这一轮蓄势后仍能飞到落地」，否则停手只是把窗口等过期。
         if (!SamuraiPvpTargeting.HasSelfStatus(frame, ChitenStatusId)
-            || SamuraiPvpTargeting.CountOurMarksInLeapingRange(frame) <= 0)
+            || !SamuraiPvpTargeting.HasOurMarkSurvivingHold(frame, ChitenHoldSurviveMarginMs))
+        {
+            _chitenHoldStartMs = long.MinValue;
+            return false;
+        }
+        // 拼命模式（综合健康度 ≤60% 随人数上抬 / 血≤35% / 蓝≤20%）不蓄势：血线低时站着停手等于站在人堆里等死。
+        if (SamuraiPvpTargeting.IsDesperate(frame))
         {
             _chitenHoldStartMs = long.MinValue;
             return false;
@@ -719,6 +728,8 @@ internal sealed class SamuraiPvpPolicy
             + $"splashChiten={HasChitenEnemyInLeapingSplash(frame, candidate.Target)} "
             + $"reach={TargetQuery.CanReach(frame, Leaping.Key, candidate.Target.ObjectId, true)} "
             + $"paused={ctx.LeapingPaused} hold={ctx.ChitenHold} "
+            + $"selfHp={ctx.HpPercent?.ToString() ?? "?"}% desperate={SamuraiPvpTargeting.IsDesperate(frame)} "
+            + $"landingRisk={SamuraiPvpTargeting.LandingRisk(frame, candidate.Target):0.00} "
             + $"marks={SamuraiPvpTargeting.CountOurMarksInLeapingRange(frame)} lockElapsed={lockElapsed} "
             + $"window[remain={window.GcdRemainingMs} gcd={window.CanSubmitGcd} ogcd={window.CanSubmitOgcd} "
             + $"idle={window.CanSubmitIdleOgcd} weaves={window.WeavesThatFit}] "

@@ -251,6 +251,10 @@ internal static class SamuraiPvpOgcdRules
             return ResolverResult.NoDecision;
         if (!ReadyEnemy(ctx.Frame, Leaping, out _))
             return ResolverResult.NoDecision;
+        // 低血禁斩（参考插件 NoCastLowHp=35%）：刀还没落地人先走了——施放要站定约 1 秒动画锁，
+        // 落地还有硬直，低血时跳进人堆这一刀的期望是负的，先让保命链把血线拉回来。
+        if (ctx.HpPercent is <= LeapingNoCastLowHpPercent)
+            return ResolverResult.NoDecision;
         // 各职能改变斩铁剑门槛（崩破硬门槛始终由 SelectLeapingTarget 保证）：
         // 猛击：按设置阈值，且把「斩完剩一口气、猛击能补掉」的目标计入可杀数（估算已考虑减伤/护盾）；
         // 敏捷：只要有一个能被这一刀直接斩杀的目标就马上斩（不算猛击补刀）；
@@ -274,6 +278,25 @@ internal static class SamuraiPvpOgcdRules
         }
         if (selected.KillCount < requiredKills)
             return ResolverResult.NoDecision;
+
+        // 安全门槛（参考 OTFFXIVTools.PvpZantetsuken）：拼命模式下不再「让一让」——已经快死了，
+        // 这一刀是换命/止损；其余情况先过两道「送人头」拦截：
+        var desperate = SamuraiPvpTargeting.IsDesperate(ctx.Frame);
+        var targetDistance = SamuraiPvpTargeting.HitboxDistance(ctx.Frame, selected.Target) ?? ctx.Distance ?? 0f;
+        // 1) 被围攻收手：目标周围 12 米内我方 ≥ 敌方×3、血量 ≤80%、不在射程边缘 → 队友会先收掉，省下极限槽。
+        if (!desperate
+            && SamuraiPvpTargeting.AllyChaseBlocked(ctx.Frame, selected.Target, targetDistance, selected.TargetHpPercent))
+        {
+            return ResolverResult.NoDecision;
+        }
+        // 2) 落点风险：高危险落点（10 米内一堆敌人、身边没队友接、自身残血）只接受「一刀真能秒 ≥2」的多杀，
+        //    单杀跳进去大概率是自己换一个，不划算。
+        if (!desperate
+            && selected.KillCount < 2
+            && SamuraiPvpTargeting.LandingRisk(ctx.Frame, selected.Target) >= SamuraiPvpTargeting.LandingRiskHigh)
+        {
+            return ResolverResult.NoDecision;
+        }
 
         var lockoutMs = ctx.LeapingSafetyStop ? LeapingSafetyLockoutMs : LeapingMinIntervalMs;
         if (ctx.LastLeapingAtMs != long.MinValue

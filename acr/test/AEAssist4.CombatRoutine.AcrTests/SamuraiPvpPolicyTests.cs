@@ -588,6 +588,111 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void LeapingLbSkipsBelowLowHpLine()
+    {
+        // 低血禁斩（参考插件 NoCastLowHp=35%）：自身 30% 血即使目标带崩破也不交刀，先保命。
+        var lowHp = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            selfHp: 30_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            new SamuraiPvpPolicy().Ogcd(lowHp, new ResolverContext(1, default), out _).Outcome);
+
+        // 40% 血（高于 35% 禁斩线）且单挑：正常交刀。
+        var normal = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            selfHp: 40_000);
+        Assert.Equal(
+            ResolverOutcome.Execute,
+            new SamuraiPvpPolicy().Ogcd(normal, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void LeapingLbYieldsWhenAlliesAreChasingTheTarget()
+    {
+        // 被围攻收手（参考插件 AllyChase）：目标周围 12 米内 3 个队友追 1 个残血敌人 → 留给队友，省下极限槽。
+        var chased = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0), hp: 20_000),
+                AllyPlayer(EnemyA + 1, new Vector3(4, 3, 0)),
+                AllyPlayer(EnemyA + 2, new Vector3(4, -3, 0)),
+                AllyPlayer(EnemyA + 3, new Vector3(7, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            new SamuraiPvpPolicy().Ogcd(chased, new ResolverContext(1, default), out _).Outcome);
+
+        // 目标满血（>80%）：队友一时收不掉，这一刀打得值 → 照常交刀。
+        var healthyTarget = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                AllyPlayer(EnemyA + 1, new Vector3(4, 3, 0)),
+                AllyPlayer(EnemyA + 2, new Vector3(4, -3, 0)),
+                AllyPlayer(EnemyA + 3, new Vector3(7, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)]);
+        Assert.Equal(
+            ResolverOutcome.Execute,
+            new SamuraiPvpPolicy().Ogcd(healthyTarget, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void LeapingLbSkipsHighLandingRiskSingleKill()
+    {
+        // 落点风险（参考插件 LandingRiskOf）：目标周围 10 米内 5 个敌人、身边无队友接应、自身 80% 血，
+        // 落点风险 0.70 ≥ 0.62，单杀不跳进去送。
+        var frame = BuildFrame(
+            enemies:
+            [
+                EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+                EnemyPlayer(EnemyB, new Vector3(6, 0, 0)),
+                EnemyPlayer(EnemyC, new Vector3(7, 0, 0)),
+                EnemyPlayer(EnemyD, new Vector3(8, 0, 0)),
+                EnemyPlayer(EnemyD + 10, new Vector3(9, 0, 0)),
+            ],
+            statuses: [Mark(EnemyA)],
+            actions: [State(Leaping, LeapingId)],
+            selfHp: 80_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            new SamuraiPvpPolicy().Ogcd(frame, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
+    public void ChitenHoldSkipsWhenDesperate()
+    {
+        // 拼命模式（血 50% + 蓝 50% → 综合健康度 50% ≤ 60%）不蓄势：站着停手等于站在人堆里等死。
+        var settings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.LeapingKillCount] = SettingValue.FromInt64(3),
+        };
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
+            actions:
+            [
+                State(Leaping, LeapingId, isUsable: false, isOffCooldown: false, cooldownRemainingMs: 2_000),
+                State(Yukikaze, YukikazeId),
+            ],
+            selfHp: 50_000,
+            selfMp: 5_000);
+        var policy = new SamuraiPvpPolicy();
+        var result = policy.Gcd(frame, new ResolverContext(1, default, settings), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, ruleId);
+        Assert.False(policy.IsChitenHoldActive);
+    }
+
+    [Fact]
     public void ChitenHoldStopsGcdComboWhenLeapingAlmostReady()
     {
         // 地天反击姿态 + 我方崩破 + 斩铁剑约 2 秒后转好：Gcd 通道停手蓄势等地天继续挂崩破。
@@ -3121,6 +3226,31 @@ public sealed class SamuraiPvpPolicyTests
     {
         IsPlayerCharacter = true,
         ShieldPercent = shieldPercent,
+    };
+
+    // 队友（小队成员）：用于被围攻收手 / 落点孤立的风险统计。
+    private static EntitySnapshot AllyPlayer(ulong id, Vector3 position) => new(
+        id,
+        1,
+        CombatEntityCategory.PartyMember,
+        position,
+        0.5f,
+        0f,
+        null,
+        false,
+        null,
+        null,
+        IsTargetable: true,
+        IsHostile: false,
+        IsDead: false,
+        InCombat: true,
+        CurrentHp: 60_000,
+        MaxHp: 60_000,
+        CurrentMp: 10_000,
+        MaxMp: 10_000,
+        CurrentTargetObjectId: EnemyA)
+    {
+        IsPlayerCharacter = true,
     };
 
     // PvP 训练假人（狼狱木桩 NameId 541）：非玩家角色，帧里按 IsDummy 标记。

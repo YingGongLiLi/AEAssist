@@ -1,3 +1,4 @@
+using System.Numerics;
 using AEAssist4.CombatRoutine.Contracts;
 
 namespace AEAssist.ACR.SamuraiPvpAI;
@@ -50,6 +51,25 @@ internal static class SamuraiPvpTargeting
     public const float SmiteReach = SmitePower * SmiteCoefficient;
     // 崩破"未生效"时斩铁剑只按普通伤害结算的保守估值（参考插件 NormalHitValue）。
     public const float LeapingNormalHitValue = 15_000f;
+    // 斩铁剑安全门槛（参考 OTFFXIVTools.PvpZantetsuken / Watcher）：
+    // 低血禁斩：自身生命 ≤35% 时硬拦截，不交刀（刀还没落地人先走了）。
+    public const int LeapingNoCastLowHpPercent = 35;
+    // 落点风险（目标周围 10 米）：敌人密度 0.45 + 落点孤立 0.25 + 自身残血 0.20。
+    public const float LandingRiskRadius = 10f;
+    public const float LandingRiskHigh = 0.62f;
+    // 被围攻收手：目标周围 12 米内我方 ≥ 敌方×3、目标血量 ≤80%、不在射程边缘时留给队友，不浪费极限槽。
+    public const float AllyChaseRadius = 12f;
+    public const float AllyChaseRatio = 3f;
+    public const int AllyChaseHpSkipPercent = 80;
+    public const float AllyChaseEdgeMargin = 3f;
+    // 拼命模式（参考插件 IsDesperate）：综合健康度 = 0.6×血% + 0.4×蓝%，门槛 60% 随周围人数上抬（每人 +6%，上限 +18%）。
+    public const int DesperateHealthLinePercent = 60;
+    public const int DesperateCrowdStepPercent = 6;
+    public const int DesperateCrowdMaxBonusPercent = 18;
+    public const int DesperateHardHpPercent = 35;
+    public const int DesperateHardMpPercent = 20;
+    // PvP 满蓝 10000：蓝 ≤20%（2000）恰好等于一次自愈/净化的消耗，放不出下一张牌。
+    public const int PvpMaxMp = 10_000;
 
     private const long ComboMemoryMs = 5_000;
 
@@ -748,6 +768,111 @@ internal static class SamuraiPvpTargeting
                 count++;
         }
         return count;
+    }
+
+    /// <summary>统计指定位置周围半径内的队友与敌方玩家数量（不含自己与木桩）。</summary>
+    public static void CountAroundPosition(
+        ICombatFrame frame,
+        Vector3 center,
+        float radiusYalms,
+        out int allies,
+        out int enemies)
+    {
+        allies = 0;
+        enemies = 0;
+        foreach (ref readonly var entity in frame.Entities.Span)
+        {
+            if (entity.ObjectId == frame.Player.ObjectId || entity.PositionYalms is not { } position)
+                continue;
+            if (Vector3.Distance(center, position) > radiusYalms)
+                continue;
+            if (IsEnemyPlayer(frame, entity))
+            {
+                if (entity.IsDummy != true)
+                    enemies++;
+            }
+            else if ((entity.Category == CombatEntityCategory.PartyMember || entity.IsAllianceMember)
+                     && entity.IsDead != true)
+            {
+                allies++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 斩铁剑落点风险（0~1，参考插件 LandingRiskOf）：斩铁剑跃向目标落地，落点就是目标位置。
+    /// 密度 0.45（落点 10 米内敌人数，1 人常态不加分、5 人封顶）
+    /// + 孤立 0.25（落点 10 米内队友数，0 友拉满、2 友归零）
+    /// + 残血 0.20（自身血量 60% 以上不加分、0% 拉满）。
+    /// </summary>
+    public static float LandingRisk(ICombatFrame frame, in EntitySnapshot target)
+    {
+        if (target.PositionYalms is not { } center)
+            return 0.35f;
+        CountAroundPosition(frame, center, LandingRiskRadius, out var allies, out var enemies);
+        var density = Math.Clamp((enemies - 1) / 4f, 0f, 1f);
+        var isolation = Math.Clamp(1f - allies / 2f, 0f, 1f);
+        var hp = FrameQuery.HpPercent(frame.Player) ?? 100;
+        var frail = Math.Clamp(1f - hp / 60f, 0f, 1f);
+        return Math.Clamp(0.45f * density + 0.25f * isolation + 0.20f * frail, 0f, 1f);
+    }
+
+    /// <summary>
+    /// 被围攻收手（参考插件 AllyChase）：目标周围 12 米内我方 ≥ 敌方×3 且目标血量 ≤80%、不在射程边缘
+    /// （距 20 米上限 >3 米）时，队友会先收掉，这一刀留给队友、省下极限槽。
+    /// </summary>
+    public static bool AllyChaseBlocked(
+        ICombatFrame frame,
+        in EntitySnapshot target,
+        float distance,
+        int targetHpPercent)
+    {
+        if (target.PositionYalms is not { } center)
+            return false;
+        CountAroundPosition(frame, center, AllyChaseRadius, out var allies, out var enemies);
+        if (enemies < 1 || allies < enemies * AllyChaseRatio)
+            return false;
+        if (targetHpPercent > AllyChaseHpSkipPercent)
+            return false;
+        return LeapingRange - distance > AllyChaseEdgeMargin;
+    }
+
+    /// <summary>
+    /// 拼命模式（参考插件 IsDesperate）：综合健康度 = 0.6×血% + 0.4×蓝%，门槛 60% 且随周围敌人数上抬
+    /// （每多 1 人 +6%，上限 +18%）；血 ≤35% 或蓝 ≤20%（放不出下一次自愈）为硬底线。
+    /// 拼命模式下所有「等一等」的门槛让位：不蓄势停手、不让队友、不因风险犹豫。
+    /// </summary>
+    public static bool IsDesperate(ICombatFrame frame)
+    {
+        if (FrameQuery.HpPercent(frame.Player) is not { } hp)
+            return false;
+        var mpPercent = frame.Player.CurrentMp is { } mp
+            ? (int)Math.Clamp(mp * 100L / PvpMaxMp, 0L, 100L)
+            : 100;
+        var enemies = CountNearbyEnemies(frame, NearbyEnemyRadius);
+        var line = Math.Min(
+            100,
+            DesperateHealthLinePercent
+            + Math.Min(DesperateCrowdMaxBonusPercent, Math.Max(0, enemies - 1) * DesperateCrowdStepPercent));
+        var health = (hp * 6 + mpPercent * 4) / 10;
+        return health <= line || hp <= DesperateHardHpPercent || mpPercent <= DesperateHardMpPercent;
+    }
+
+    /// <summary>射程内是否存在我方崩破且剩余时间足够「再等 holdMs 后仍能飞到落地」的目标（供蓄势停手判定）。</summary>
+    public static bool HasOurMarkSurvivingHold(ICombatFrame frame, long holdMs)
+    {
+        foreach (ref readonly var entity in frame.Entities.Span)
+        {
+            if (!IsEnemyPlayer(frame, entity) || IsUnderChiten(frame, entity.ObjectId))
+                continue;
+            if (HitboxDistance(frame, entity) is not { } distance || distance > LeapingRange)
+                continue;
+            if (!TryGetOurMarkRemainingMs(frame, entity.ObjectId, out var remain))
+                continue;
+            if (remain >= NeedMarkRemainMs(distance) + holdMs)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>

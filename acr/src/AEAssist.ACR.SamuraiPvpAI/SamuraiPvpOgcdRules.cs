@@ -73,11 +73,27 @@ internal static class SamuraiPvpOgcdRules
         new(RuleSmite, EvaluateSmite),
     ];
 
+    // 冲入场时的地天优先窗口：贴脸（敌群重心 ≤15 米）、身边 ≥2 人、斩铁剑还没转好时，
+    // 地天（20 秒 CD 的减伤+反击+挂崩破）必须先落地，否则整场会被每帧命中的自愈/净化/眩晕
+    // 一直压在后面（实测 nearby=8 地天可用却连续被 purify/self-heal 抢走，整场只放出 9 次）。
+    // 只在这个「刚接敌」窗口提前；血量真的见底（≤50%）仍让自保链先行，避免该自愈时先开地天。
+    private static ResolverResult EvaluateChitenOpening(in SamuraiPvpOgcdContext ctx)
+    {
+        if (ctx.HpPercent is <= 50)
+            return ResolverResult.NoDecision;
+        if (ctx.NearbyEnemies < 2 || ctx.EnemyCentroidDistance > 15f)
+            return ResolverResult.NoDecision;
+        // 斩铁剑就绪时仍以斩铁剑为先（它在链首已评估过，这里不再抢）。
+        return EvaluateChiten(in ctx);
+    }
+
     internal static readonly PriorityRule<SamuraiPvpOgcdContext>[] Rules =
     [
         // 斩铁剑优先级大于一切：只要满足斩杀/人数/崩破/地天规避等条件就立即释放，
         // 不被净化、回复、防御或任何其它职能技能抢先。
         new(RuleLeapingLb, EvaluateLeapingLb),
+        // 冲进敌阵的入场窗口：地天先落地挂崩破/减伤，再走自保链。
+        new(RuleChiten, EvaluateChitenOpening),
         // 斩后自保链排在净化之前：斩铁剑落地在敌阵里时先保命，再考虑其它能力技。
         // 先回复再评估防御：自愈是瞬发短复唱，防御是 4 秒 99% 减伤且期间暂停所有动作；
         // 若防御排在前面，只要周围 ≥2 人且血量 ≤60% 就永远先开防御，自愈一次都轮不到。

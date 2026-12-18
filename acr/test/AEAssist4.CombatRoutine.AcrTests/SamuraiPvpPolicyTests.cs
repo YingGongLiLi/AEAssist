@@ -219,6 +219,44 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void GcdSkipsReadableCastsWhenSurroundedToKeepMovementFree()
+    {
+        // 被围（≥3 敌）时读条技会被钉在原地 1.5 秒：奥义斩浪本体与天道雪月花都不起手，
+        // 把走位权交还玩家；单人/两人时保持原样正常读条。
+        var policy = new SamuraiPvpPolicy();
+        var crowd = new[]
+        {
+            EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+            EnemyPlayer(EnemyB, new Vector3(-4, 0, 0)),
+            EnemyPlayer(EnemyC, new Vector3(0, 0, 5)),
+        };
+
+        var tendoCrowded = BuildFrame(
+            enemies: crowd,
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(tendoCrowded, new ResolverContext(1, default), out _).Outcome);
+
+        var ogiCrowded = BuildFrame(
+            enemies: crowd,
+            actions: [State(OgiNamikiri, OgiNamikiriId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(ogiCrowded, new ResolverContext(1, default), out _).Outcome);
+
+        // 只有一名敌人时照常读条，避免把正常输出也误伤掉。
+        var tendoSolo = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(6, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)]);
+        Assert.Equal(
+            MeikyoFinisher.Key,
+            policy.Gcd(tendoSolo, new ResolverContext(1, default), out _).Intent.ActionKey);
+    }
+
+    [Fact]
     public void GcdResumesComboAfterKaeshiWasUsedInsteadOfRetryingIt()
     {
         // 回返已经打出（最近一次执行记录是 41455）：旧口径按 5 秒窗口把"终结或回返任一个近期用过"都当成待回返，
@@ -2936,6 +2974,48 @@ public sealed class SamuraiPvpPolicyTests
         Assert.Equal(ResolverOutcome.Execute, combo.Outcome);
         Assert.Equal(Yukikaze.Key, combo.Intent.ActionKey);
         Assert.Equal(SamuraiPvpGcdRules.RuleCombo, comboRule);
+    }
+
+    [Fact]
+    public void ChitenOpeningWinsOverSelfSaveWhenNotCritical()
+    {
+        // 冲进敌阵（贴脸+≥2 人+斩铁剑还早）时地天必须先落地挂崩破/减伤，
+        // 不能被每帧命中的自愈/净化一直压在后面（实测 nearby=8 可用却连续被抢）。
+        var policy = new SamuraiPvpPolicy();
+        var enemies = new[]
+        {
+            EnemyPlayer(EnemyA, new Vector3(4, 0, 0)),
+            EnemyPlayer(EnemyB, new Vector3(5, 0, 0)),
+            EnemyPlayer(EnemyC, new Vector3(6, 0, 0)),
+        };
+        var frame = BuildFrame(
+            enemies: enemies,
+            actions:
+            [
+                State(Chiten, ChitenId),
+                State(SelfHeal, SelfHealId),
+                State(Leaping, LeapingId, isUsable: false, isOffCooldown: false, cooldownRemainingMs: 12_000),
+            ],
+            selfHp: 85_000);
+        var result = policy.Ogcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleChiten, ruleId);
+        Assert.Equal(Chiten.Key, result.Intent.ActionKey);
+
+        // 真正见底（≤50%）时仍让自保链先行，避免该自愈的瞬间先开地天。
+        var critical = BuildFrame(
+            enemies: enemies,
+            actions:
+            [
+                State(Chiten, ChitenId),
+                State(SelfHeal, SelfHealId),
+                State(Leaping, LeapingId, isUsable: false, isOffCooldown: false, cooldownRemainingMs: 12_000),
+            ],
+            selfHp: 40_000);
+        var criticalResult = new SamuraiPvpPolicy().Ogcd(critical, new ResolverContext(1, default), out var criticalRule);
+        Assert.Equal(ResolverOutcome.Execute, criticalResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSelfHeal, criticalRule);
+        Assert.Equal(SelfHeal.Key, criticalResult.Intent.ActionKey);
     }
 
     [Fact]

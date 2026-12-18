@@ -18,6 +18,15 @@ internal static class SamuraiPvpGcdRules
     internal const string RuleEcho = "sam.pvp.gcd.echo-combo";
     internal const string RuleCombo = "sam.pvp.gcd.yukikaze-combo";
 
+    // 被围（10 米内 ≥3 敌人）时不起手读条技：奥义斩浪本体（29530）与天道雪月花（41454）都要读条
+    // 约 1.5 秒，读条期间角色被锁住无法走位。用户明确要求「被围时别卡我移动，让我走」——
+    // 这种局面改用瞬发的回天三式/连击/居合，随时能边打边撤。回返斩浪（29531）与天道回返（41455）
+    // 是瞬发跟进技，不受此限制。
+    private const int CastCrowdEnemies = 3;
+
+    private static bool Surrounded(in SamuraiPvpGcdContext ctx) =>
+        CountNearbyEnemies(ctx.Frame, NearbyEnemyRadius) >= CastCrowdEnemies;
+
     internal static readonly PriorityRule<SamuraiPvpGcdContext>[] Rules =
     [
         new(RuleKaeshi, Kaeshi),
@@ -46,6 +55,9 @@ internal static class SamuraiPvpGcdRules
             // 否则会被 Movement/受控取消 → ready=False/suppressed → 每帧重试，形成死循环卡住动画锁与窗口。
             // 实战中天道 proc 在起手瞬间就被消耗，读条一旦被移动打断整套明镜连招（41454→41455）直接作废。
             if (ctx.Frame.Player.IsMoving == true || ctx.CastBackoff || ctx.Frame.HoldCasts)
+                return ResolverResult.NoDecision;
+            // 被围时不锁读条：天道雪月花 1.5 秒读条期间会被钉在原地，放不出来就别起手。
+            if (Surrounded(in ctx))
                 return ResolverResult.NoDecision;
             if (!ReadyHostile(ctx.Frame, MeikyoFinisher, target, distance, OgiRange, out _))
                 return ResolverResult.NoDecision;
@@ -104,6 +116,10 @@ internal static class SamuraiPvpGcdRules
         if (resolved == OgiNamikiriId)
         {
             if (ctx.CastBackoff || ctx.CastUnstable || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)
+                return ResolverResult.NoDecision;
+            // 被围时不锁读条：奥义斩浪本体 1.5 秒读条期间被钉在原地，多人集火时等于站桩送人头。
+            // 回返斩浪（29531）是瞬发，不受此限制，仍可在被围时打出。
+            if (Surrounded(in ctx))
                 return ResolverResult.NoDecision;
             // 起手前先让刀背击打（oGCD）落下：GCD 先于 oGCD 求值，若不主动让位，奥义斩浪会在同一帧抢在刀背击打前读出。
             // 刀背击打进入 CD 后，只有目标不在读条且没有出范围趋势时才重新起手，降低 1.5 秒读条被打断的风险。

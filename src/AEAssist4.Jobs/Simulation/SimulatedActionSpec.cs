@@ -108,6 +108,8 @@ public readonly record struct SimulatedActionSpec(
     public uint GuaranteedCriticalDirectHitStatus { get; init; }
     /// <summary>仅保证暴击的自身状态，0 表示无此效果。直击仍按原概率独立判定。</summary>
     public uint GuaranteedCriticalHitStatus { get; init; }
+    /// <summary>直伤必定暴击，直击仍按常规规则判定。</summary>
+    public bool GuaranteedCriticalHit { get; init; }
     /// <summary>构造 GCD 动作规格：默认 2.5 秒共享复唱组、瞬发、600ms 动画锁。</summary>
     public static SimulatedActionSpec Gcd(
         uint actionId,

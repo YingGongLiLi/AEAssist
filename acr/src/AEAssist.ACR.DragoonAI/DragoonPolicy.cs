@@ -18,6 +18,8 @@ internal sealed class DragoonPolicy(ICombatTimeline? timelineSource = null)
     private const long DotRefreshThresholdMs = 11_000;
     private const long SecondaryDotRefreshThresholdMs = 8_000;
     internal const long CoreBuffWaitMs = 2_500;
+    // 实机坠星冲长动画锁（ms）；仅供 ACR 严格单插模式与防抖使用，宿主动作表保持上游 800ms 模型。
+    internal const long StardiverExpectedLockMs = 1_500;
 
     internal static readonly PartyBurstOptions BurstOptions = new(
         ExpectedBuffStartMs: 5_000,

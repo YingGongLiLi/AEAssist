@@ -1400,6 +1400,69 @@ public sealed class MachinistCombatRunTests
     }
 
     [Fact]
+    public void ReassembleSurvivesAbilitiesAndFullMetalFieldAndGuaranteesOnlyTheNextWeaponskill()
+    {
+        var world = new SimulatedCombatWorld();
+        Seed(world);
+        world.SetHitRates(new(0, 1.4, 0, 1.25));
+        var player = (uint)world.Player.ObjectId;
+        var self = ResolvedActionTarget.ForObjectId(player);
+        var enemy = ResolvedActionTarget.ForObjectId(DummyId);
+        world.SetStatuses([new StatusSnapshot(player, FullMetalMachinist, player, 20_000, 1)]);
+        world.Advance(BaseGcdMs);
+
+        Assert.True(world.TryUseAction(Reassemble, MemActionKind.Action, self).Succeeded, world.LastFailureReason);
+        world.Advance(800);
+        Assert.True(world.TryUseAction(DoubleCheck, MemActionKind.Action, enemy).Succeeded, world.LastFailureReason);
+        Assert.False(world.LastDamageWasCritical);
+        Assert.False(world.LastDamageWasDirectHit);
+        Assert.True(world.TryGetStatus(Reassembled, player, out _));
+
+        world.Advance(800);
+        Assert.True(world.TryUseAction(FullMetalField, MemActionKind.Action, enemy).Succeeded, world.LastFailureReason);
+        Assert.True(world.LastDamageWasCritical);
+        Assert.True(world.LastDamageWasDirectHit);
+        Assert.True(world.TryGetStatus(Reassembled, player, out _));
+        Assert.False(world.TryGetStatus(FullMetalMachinist, player, out _));
+
+        world.Advance(BaseGcdMs);
+        Assert.True(world.TryUseAction(Bioblaster, MemActionKind.Action, enemy).Succeeded, world.LastFailureReason);
+        Assert.True(world.LastDamageWasCritical);
+        Assert.True(world.LastDamageWasDirectHit);
+        Assert.False(world.TryGetStatus(Reassembled, player, out _));
+
+        world.Advance(3_000);
+        Assert.Contains(world.DamageLog, hit => hit.IsDot && hit.SourceId == BioblasterStatus);
+        Assert.False(world.LastDamageWasCritical);
+        Assert.False(world.LastDamageWasDirectHit);
+        Assert.True(world.TryUseAction(Drill, MemActionKind.Action, enemy).Succeeded, world.LastFailureReason);
+        Assert.False(world.LastDamageWasCritical);
+        Assert.False(world.LastDamageWasDirectHit);
+    }
+
+    [Theory]
+    [InlineData(10, SplitShot)]
+    [InlineData(54, HeatedSplitShot)]
+    [InlineData(81, SpreadShot)]
+    [InlineData(82, Scattergun)]
+    public void LevelSyncedWeaponskillVariantsConsumeReassembleAndGuaranteeBothHits(byte level, uint actionId)
+    {
+        var world = new SimulatedCombatWorld();
+        Seed(world, level);
+        world.SetHitRates(new(0, 1.4, 0, 1.25));
+        var player = (uint)world.Player.ObjectId;
+
+        Assert.True(world.TryUseAction(Reassemble, MemActionKind.Action,
+            ResolvedActionTarget.ForObjectId(player)).Succeeded, world.LastFailureReason);
+        world.Advance(BaseGcdMs);
+        Assert.True(world.TryUseAction(actionId, MemActionKind.Action,
+            ResolvedActionTarget.ForObjectId(DummyId)).Succeeded, world.LastFailureReason);
+        Assert.True(world.LastDamageWasCritical);
+        Assert.True(world.LastDamageWasDirectHit);
+        Assert.False(world.TryGetStatus(Reassembled, player, out _));
+    }
+
+    [Fact]
     public void BioblasterSharesDrillChargesAndAppliesDamageAndDotsOnlyInsideItsCone()
     {
         var world = new SimulatedCombatWorld();

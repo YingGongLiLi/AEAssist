@@ -15,7 +15,7 @@ internal sealed class SamuraiPolicy(ICombatTimeline? timelineSource = null)
     internal const long KenkiGuardMs = 1_500;
     private const long HiganbanaRefreshMs = 5_000;
     private const long HiganbanaBurstRefreshMs = 8_000;
-    private const long HiganbanaMinHorizonMs = 24_000;
+    internal const long HiganbanaMinHorizonMs = 24_000;
 
     internal static readonly uint[] MeikyoFinisherIds =
     [

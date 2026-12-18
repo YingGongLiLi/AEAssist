@@ -325,7 +325,7 @@ internal sealed class ConfigWindow
         });
     }
 
-    // 标点侧信道查同款：支持总开关（关闭后不应答且禁止发起查询）及进本开圈自动查询开关。
+    // 标点侧信道查同款：默认关闭，开启后支持查询与自动应答、标点自动还原及进本开圈自动查询。
     private void DrawWaymarkPeersSection()
     {
         _configuration.WaymarkPeerDiscovery ??= new WaymarkPeerDiscoverySettings();

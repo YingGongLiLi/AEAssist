@@ -668,7 +668,7 @@
   "combat.timeline_repo_update": "Update",
   "combat.timeline_repo_effect_hint": "Installed or updated repositories take effect the next time you enter a duty.",
   "config.waymark_peers_section": "Query Party AE Users",
-  "config.waymark_peers_hint": "Available only in out-of-combat duties to check which party members are using AE. Results are printed locally in your chat only for your own manual or duty-start queries.",
+  "config.waymark_peers_hint": "Off by default. When enabled, available only in out-of-combat duties to check which party members are using AE. Results are printed locally in your chat only for your own manual or duty-start queries.",
   "config.waymark_peers_enabled": "Enable query and auto-response (when off, ignores queries and disables querying)",
   "config.waymark_peers_auto_query_on_duty_start": "Auto-query when duty starting barrier lifts",
   "config.waymark_peers_no_result": "No query has been run in this duty yet.",

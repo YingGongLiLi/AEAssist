@@ -223,14 +223,17 @@ public sealed class WaymarkPeerDiscoveryTests
 
         using var alpha = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = false,
         });
         using var beta = CreatePeerClient(bus, clock, 0x10000002u, "Beta", JobId.Warrior, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = false,
         });
         using var gamma = CreatePeerClient(bus, clock, 0x10000003u, "Gamma", JobId.WhiteMage, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = false,
         });
 
@@ -315,14 +318,17 @@ public sealed class WaymarkPeerDiscoveryTests
 
         using var alpha = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = true,
         }, isDutyStarted: false);
         using var beta = CreatePeerClient(bus, clock, 0x10000002u, "Beta", JobId.Warrior, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = true,
         }, isDutyStarted: false);
         using var gamma = CreatePeerClient(bus, clock, 0x10000003u, "Gamma", JobId.WhiteMage, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = false,
         }, isDutyStarted: false);
 
@@ -410,6 +416,7 @@ public sealed class WaymarkPeerDiscoveryTests
 
         using var alpha = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = true,
         }, isDutyStarted: false);
 
@@ -462,6 +469,7 @@ public sealed class WaymarkPeerDiscoveryTests
 
         using var alpha = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = true,
         }, isDutyStarted: false);
 
@@ -493,6 +501,7 @@ public sealed class WaymarkPeerDiscoveryTests
 
         using var alpha = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings
         {
+            Enabled = true,
             AutoQueryOnDutyStart = false,
         });
 
@@ -571,7 +580,10 @@ public sealed class WaymarkPeerDiscoveryTests
         PartyMemberSnapshot[] roster = [new(1, 0x10000001u, JobId.Bard, 100, 10_000, 10_000, 5_000, 10_000, false)];
         (ulong Id, string Name, JobId Job)[] names = [(0x10000001u, "Alpha", JobId.Bard)];
 
-        using var client = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings());
+        using var client = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings
+        {
+            Enabled = true,
+        });
 
         // 1. 副本外拒绝。
         client.World.SetEncounter(default(EncounterSnapshot) with { DutyState = DutyState.None, InCombat = false });
@@ -636,11 +648,15 @@ public sealed class WaymarkPeerDiscoveryTests
         services.AddSingleton<IPartyList>(CreateNineMemberPartyList());
 
         using var provider = services.BuildServiceProvider();
+        var config = provider.GetRequiredService<Configuration>();
+        config.UiLanguage = "en";
+        config.WaymarkPeerDiscovery.Enabled = true;
+        provider.GetRequiredService<ILocalization>().Reload();
         var service = provider.GetRequiredService<WaymarkPeerDiscoveryService>();
 
         Assert.False(service.StartQuery());
         Assert.Equal(0, bus.PlaceCount);
-        Assert.NotEmpty(errors);
+        Assert.Contains("8", Assert.Single(errors), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -659,7 +675,10 @@ public sealed class WaymarkPeerDiscoveryTests
             (0x10000002u, "Beta", JobId.Warrior),
         ];
 
-        using var client = CreatePeerClient(bus, clock, 0x10000002u, "Beta", JobId.Warrior, roster, names, new WaymarkPeerDiscoverySettings());
+        using var client = CreatePeerClient(bus, clock, 0x10000002u, "Beta", JobId.Warrior, roster, names, new WaymarkPeerDiscoverySettings
+        {
+            Enabled = true,
+        });
         client.World.SetHeader(100, 1);
         client.Tick();
 
@@ -692,11 +711,8 @@ public sealed class WaymarkPeerDiscoveryTests
             (0x10000002u, "Beta", JobId.Warrior),
         ];
 
-        var betaSettings = new WaymarkPeerDiscoverySettings
-        {
-            Enabled = false,
-            AutoQueryOnDutyStart = true,
-        };
+        var betaSettings = new WaymarkPeerDiscoverySettings();
+        Assert.False(betaSettings.Enabled);
 
         using var alpha = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings
         {

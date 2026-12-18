@@ -13,7 +13,7 @@
 | 层次 | 运行域 | 核心载体 | 职责与边界 | 落地状态 |
 |---|---|---|---|---|
 | 第 1 层 | 离线 | `AcrOracleSolver`、`FflogsJobAuditLoader`、`AuditAcrCommand`（`audit-acr`） | 模型驱动长视界上界求解（含中间剪枝残留资源启发式）、FFLogs 共识与结构不变量审计、真实 ACR 策略续演反事实归因、`--workers` 多进程并发 | 已落地 |
-| 第 2 层 | 在线热路径 | `<Job>MiniState`（`<= 64 B`）、`<Job>MicroRollout`、`BurstCycleAnchor`、`BlackMageTuning` | `0.00 B/frame` 栈上 `K <= 5` 步直线因果推演、实时 `GcdMs` 无量纲尺度、相对爆发时钟判定与 18 维栈上只读调参向量 | 已落地（`MonkAI`、`BlackMageAI`） |
+| 第 2 层 | 在线热路径 | `<Job>MiniState`（`<= 64 B`）、`<Job>MicroRollout`、`BurstCycleAnchor`、`*Tuning` | `0.00 B/frame` 栈上 `K <= 6` 步直线/终战微搜索、实时 `GcdMs` 无量纲尺度、相对爆发时钟判定与栈上只读调参向量 | 已落地（`MonkAI`、`BlackMageAI`、`PictomancerAI`、`NinjaAI`） |
 | 第 3 层 | 离线 | `AuditAcrCommand.RunGridFalsifier`（`audit-acr --grid`）、`AcrStressFixtures` | 5 维 19 格扰动网格（`--grid-suite default`）+ 4 格高难压力扩展（长移动/±5s 漂移/Add 斩杀/近战拉远，`--grid-suite stress\|all`）与 `eval-acr` / `Benchmarks` 回归闭环 | 已落地 |
 | Route A/B 闭环优化 | 离线筛选 + 在线零分配规则 | `AcrOptimizationRegistry`、`EvalWorkerCommand`、`OptimizeAcrCommand`、`*ResidualRules.g.cs`、`<Job>Tuning` | 覆盖全 23 职业的免重编译单进程评估器（`eval-worker --suite fast\|full\|grid-full\|stress`）、约定式反射发现、Agent 诊断 + Route A/B 寻优闭环 | 已落地 |
 

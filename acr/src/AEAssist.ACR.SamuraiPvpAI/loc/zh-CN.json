@@ -65,6 +65,8 @@
   "ai.sam.pvp.auto_hi_elixir": "自动军用圣灵药",
   "ai.sam.pvp.short.auto_hi_elixir": "军用圣灵药",
   "ai.sam.pvp.auto_hi_elixir_hint": "自身生命不高于 35% 且 10 米内没有敌方玩家时使用军用圣灵药读条回满体力和魔力（优先于自愈）。",
+  "ai.sam.pvp.changelog.1_0_20.title": "狼狱训练假人适配",
+  "ai.sam.pvp.changelog.1_0_20.dummy": "PvP 区域内的训练假人（狼狱木桩，NameId 541）现在可作为合法目标：手动进战后自动选敌与循环会正常打木桩；脱战状态仍不出手，竞技场真实对战逻辑不变。",
   "ai.sam.pvp.changelog.1_0_19.title": "PvP 共同技能与目标选择器迁入 ACR 总览",
   "ai.sam.pvp.changelog.1_0_19.common": "自动净化、自动防御、自动自愈、自动军用圣灵药、自动冲刺五个共同技能开关移至 PvP 模式 ACR 总览的「PvP 共同技能」页，浮层开关面板与技能逻辑保持不变。",
   "ai.sam.pvp.changelog.1_0_19.target": "自动选择目标与选敌优先级移至 PvP 模式 ACR 总览的「PvP 目标选择器」页。",

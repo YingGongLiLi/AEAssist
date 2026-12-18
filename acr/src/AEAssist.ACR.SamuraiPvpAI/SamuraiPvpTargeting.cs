@@ -63,18 +63,18 @@ internal static class SamuraiPvpTargeting
     public static bool InPvpCombat(ICombatFrame frame) =>
         IsPvpSamurai(frame) && frame.Encounter.InCombat == true;
 
-    /// <summary>判定实体是否为可攻击的敌方玩家（PvP 敌方玩家分类为 Friendly 且非敌对标记）。</summary>
+    /// <summary>
+    /// 判定实体是否为可攻击的 PvP 目标：敌方玩家（PvP 中分类为 Friendly 且非敌对标记），
+    /// 或 PvP 区域内的训练假人（狼狱木桩，NameId 541）。假人不是玩家角色，但作为测拳对象是合法的 PvP 目标；
+    /// 仍需 <see cref="InPvpCombat"/> 的进战门槛，因此脱战状态下不会自动起手打木桩。
+    /// </summary>
     public static bool IsEnemyPlayer(ICombatFrame frame, in EntitySnapshot entity)
     {
-        if (entity.IsPlayerCharacter != true)
-            return false;
         if (entity.ObjectId == frame.Player.ObjectId)
             return false;
-        if (entity.Category == CombatEntityCategory.PartyMember)
-            return false;
-        if (entity.IsAllianceMember)
-            return false;
         if (entity.IsDead == true || entity.IsTargetable != true)
+            return false;
+        if (entity.Category == CombatEntityCategory.PartyMember || entity.IsAllianceMember)
             return false;
 
         var party = frame.Party.Span;
@@ -83,6 +83,12 @@ internal static class SamuraiPvpTargeting
             if (party[i].ObjectId == entity.ObjectId)
                 return false;
         }
+
+        // 狼狱训练假人：PvP 区域内按合法目标处理（分类可能是 Friendly，也可能是 Hostile）。
+        if (frame.Encounter.IsPvp == true && entity.IsDummy == true)
+            return true;
+        if (entity.IsPlayerCharacter != true)
+            return false;
 
         return entity.Category == CombatEntityCategory.Friendly
             || entity.Category == CombatEntityCategory.Hostile

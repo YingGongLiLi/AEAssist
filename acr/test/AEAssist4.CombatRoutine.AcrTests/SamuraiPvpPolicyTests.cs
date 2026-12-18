@@ -55,6 +55,40 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void PvpTrainingDummyIsTargetedOnlyAfterEnteringCombat()
+    {
+        // 狼狱木桩（训练假人 NameId 541）在 PvP 区域内合法，但仍必须先进战；脱战不自动起手。
+        var policy = new SamuraiPvpPolicy();
+        var dummy = TrainingDummy(EnemyA, new Vector3(3, 0, 0));
+
+        var idle = BuildFrame([dummy], actions: [State(Yukikaze, YukikazeId)], inCombat: false);
+        // 进战门槛在 InPvpCombat / 策略层，脱战即使目标被筛出来也不会提交任何动作。
+        Assert.False(SamuraiPvpTargeting.InPvpCombat(idle));
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Gcd(idle, new ResolverContext(1, default), out _).Outcome);
+
+        var engaged = BuildFrame([dummy], actions: [State(Yukikaze, YukikazeId)], inCombat: true);
+        Assert.True(SamuraiPvpTargeting.InPvpCombat(engaged));
+        var selected = SamuraiPvpTargeting.SelectPrimaryTarget(engaged, SamuraiPvpTargeting.MeleeRange);
+        Assert.NotNull(selected);
+        Assert.Equal(EnemyA, selected.Value.ObjectId);
+        var result = policy.Gcd(engaged, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, ruleId);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Fact]
+    public void TrainingDummyIsNotPvpTargetOutsidePvpArea()
+    {
+        var dummy = TrainingDummy(EnemyA, new Vector3(3, 0, 0));
+        var pvp = BuildFrame([dummy]);
+        Assert.True(SamuraiPvpTargeting.IsEnemyPlayer(pvp, dummy));
+
+        var pve = pvp with { Encounter = pvp.Encounter with { IsPvp = false } };
+        Assert.False(SamuraiPvpTargeting.IsEnemyPlayer(pve, dummy));
+    }
+
+    [Fact]
     public void GcdUsesEchoSelfAreaVariantWhenEchoIsActive()
     {
         var policy = new SamuraiPvpPolicy();
@@ -2365,6 +2399,32 @@ public sealed class SamuraiPvpPolicyTests
     {
         IsPlayerCharacter = true,
         ShieldPercent = shieldPercent,
+    };
+
+    // PvP 训练假人（狼狱木桩 NameId 541）：非玩家角色，帧里按 IsDummy 标记。
+    private static EntitySnapshot TrainingDummy(ulong id, Vector3 position) => new(
+        id,
+        1,
+        CombatEntityCategory.Friendly,
+        position,
+        0.5f,
+        0f,
+        null,
+        false,
+        null,
+        null,
+        IsTargetable: true,
+        IsHostile: false,
+        IsDead: false,
+        InCombat: true,
+        CurrentHp: 100_000,
+        MaxHp: 100_000,
+        CurrentMp: 0,
+        MaxMp: 0,
+        CurrentTargetObjectId: PlayerId)
+    {
+        IsPlayerCharacter = false,
+        IsDummy = true,
     };
 
     private static StatusSnapshot SelfStatus(uint statusId) =>

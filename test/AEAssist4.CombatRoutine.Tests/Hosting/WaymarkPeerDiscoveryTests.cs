@@ -676,6 +676,124 @@ public sealed class WaymarkPeerDiscoveryTests
         Assert.Null(client.Service.LastResult);
     }
 
+    [Fact]
+    public void DisabledDiscoveryIgnoresIncomingQueriesAndBlocksManualAndAutoQueries()
+    {
+        var bus = new FakeFieldMarkerBus();
+        var clock = new TestClock(10_000);
+        PartyMemberSnapshot[] roster =
+        [
+            new(1, 0x10000001u, JobId.Bard, 100, 10_000, 10_000, 5_000, 10_000, false),
+            new(2, 0x10000002u, JobId.Warrior, 100, 15_000, 15_000, 5_000, 10_000, false),
+        ];
+        (ulong Id, string Name, JobId Job)[] names =
+        [
+            (0x10000001u, "Alpha", JobId.Bard),
+            (0x10000002u, "Beta", JobId.Warrior),
+        ];
+
+        var betaSettings = new WaymarkPeerDiscoverySettings
+        {
+            Enabled = false,
+            AutoQueryOnDutyStart = true,
+        };
+
+        using var alpha = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, new WaymarkPeerDiscoverySettings
+        {
+            Enabled = true,
+            AutoQueryOnDutyStart = true,
+        }, isDutyStarted: false);
+        using var beta = CreatePeerClient(bus, clock, 0x10000002u, "Beta", JobId.Warrior, roster, names, betaSettings, isDutyStarted: false);
+
+        alpha.Tick();
+        beta.Tick();
+
+        // 开圈后：Alpha 发起自动查询，关闭功能的 Beta 不发起、不应答、不收集。
+        clock.Advance(50);
+        SetDutyStarted(alpha.World, true);
+        SetDutyStarted(beta.World, true);
+        alpha.Tick();
+        beta.Tick();
+        clock.Advance(WaymarkPeerDiscoveryService.AutoQueryBaseDelayMs);
+        alpha.Tick();
+        beta.Tick();
+        Assert.Equal(1, bus.PlaceCount);
+
+        clock.Advance(WaymarkPeerDiscoveryService.AutoQuerySlotStepMs + WaymarkPeerDiscoveryService.MaxWindowMs);
+        alpha.Tick();
+        beta.Tick();
+        Assert.Equal(1, bus.PlaceCount);
+        Assert.NotNull(alpha.Service.LastResult);
+        Assert.Empty(alpha.Service.LastResult!.Peers);
+        Assert.Null(beta.Service.LastResult);
+        Assert.Empty(beta.Messages);
+
+        // 关闭状态下手动查询也应被拒绝并提示错误。
+        Assert.False(beta.Service.StartQuery());
+        Assert.Equal(1, bus.PlaceCount);
+        Assert.NotEmpty(beta.Errors);
+
+        // 中途重新开启后：不会补发过期的开圈自动查询，但可正常应答后续查询及手动发起查询。
+        betaSettings.Enabled = true;
+        beta.Tick();
+        Assert.Equal(1, bus.PlaceCount);
+
+        clock.Advance(WaymarkPeerDiscoveryService.QueryCooldownMs);
+        Assert.True(alpha.Service.StartQuery());
+        Assert.Equal(2, bus.PlaceCount);
+
+        clock.Advance(50);
+        beta.Tick();
+        alpha.Tick();
+        Assert.Equal(3, bus.PlaceCount);
+
+        clock.Advance(WaymarkPeerDiscoveryService.MaxWindowMs);
+        alpha.Tick();
+        beta.Tick();
+        Assert.Contains(alpha.Service.LastResult!.Peers, p => p.EntityId == 0x10000002u);
+
+        clock.Advance(WaymarkPeerDiscoveryService.QueryCooldownMs);
+        Assert.True(beta.Service.StartQuery());
+        clock.Advance(50);
+        alpha.Tick();
+        beta.Tick();
+        clock.Advance(WaymarkPeerDiscoveryService.MaxWindowMs);
+        beta.Tick();
+        alpha.Tick();
+        Assert.Contains(beta.Service.LastResult!.Peers, p => p.EntityId == 0x10000001u);
+    }
+
+    [Fact]
+    public void DisablingDiscoveryDuringAutoQueryBackoffCancelsPendingQuery()
+    {
+        var bus = new FakeFieldMarkerBus();
+        var clock = new TestClock(10_000);
+        PartyMemberSnapshot[] roster = [new(1, 0x10000001u, JobId.Bard, 100, 10_000, 10_000, 5_000, 10_000, false)];
+        (ulong Id, string Name, JobId Job)[] names = [(0x10000001u, "Alpha", JobId.Bard)];
+
+        var settings = new WaymarkPeerDiscoverySettings
+        {
+            Enabled = true,
+            AutoQueryOnDutyStart = true,
+        };
+        using var alpha = CreatePeerClient(bus, clock, 0x10000001u, "Alpha", JobId.Bard, roster, names, settings, isDutyStarted: false);
+
+        alpha.Tick();
+        SetDutyStarted(alpha.World, true);
+        alpha.Tick();
+
+        clock.Advance(100);
+        settings.Enabled = false;
+        alpha.Tick();
+
+        clock.Advance(1_000);
+        alpha.Tick();
+
+        Assert.Equal(0, bus.PlaceCount);
+        Assert.Empty(alpha.Errors);
+        Assert.Empty(alpha.Messages);
+    }
+
     private static void SetDutyStarted(SimulatedCombatWorld world, bool started) =>
         world.SetEncounter(world.Encounter with { IsDutyStarted = started });
 

@@ -28,6 +28,23 @@ internal static class OverlayItemHelper
         new("crimson", "combat.hub_color_crimson", 0.85, 0.28, 0.30),     // 绯红
     ];
 
+    /// <summary>PvP 模式主题色预设键（绯红）。</summary>
+    internal const string PvpModeAccentKey = "crimson";
+
+    /// <summary>PvE 模式主题色预设键（雾蓝）。</summary>
+    internal const string PveModeAccentKey = "periwinkle";
+
+    /// <summary>按模式取主题色：PvP 模式绯红，PvE 模式雾蓝。</summary>
+    internal static Vector4 ModeAccent(bool isPvpMode) => PresetAccent(isPvpMode ? PvpModeAccentKey : PveModeAccentKey);
+
+    internal static Vector4 PresetAccent(string key)
+    {
+        foreach (var preset in AccentPresets)
+            if (string.Equals(preset.Key, key, StringComparison.Ordinal))
+                return preset.ToVector4();
+        return AccentPresets[0].ToVector4();
+    }
+
     internal static string? PaneTitleKey(IRotationUiSession ui, string paneKey)
     {
         foreach (var pane in ui.Panes)

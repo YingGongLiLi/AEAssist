@@ -59,6 +59,7 @@ public sealed partial class RotationUiService
         private readonly List<AuthoringMigrationDiagnostic> _migrationDiagnostics = [];
 
         public OverlayLayout OverlayLayout => _overlayLayout;
+        public bool OverlayRecovered => _overlayRecovered;
         public RotationUiPersistence Persistence => new(_controlStore.State, _settingsStore.State, _preferenceStore.State, _hotkeyStore.State);
         public IReadOnlyList<AuthoringMigrationDiagnostic> MigrationDiagnostics => _migrationDiagnostics;
         public bool SetControl(string key, SettingValue value) => SetValue(Definition.Controls, _controls, key, value, () => { _controlDirty = true; _controlStore.QueueSave(new(Owner.Rotation, Store(_controls)), ++_controlRevision); });

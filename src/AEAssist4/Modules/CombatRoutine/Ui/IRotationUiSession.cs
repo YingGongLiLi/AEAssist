@@ -36,6 +36,8 @@ public interface IRotationUiSession : IAsyncDisposable
     IReadOnlyList<OverlayPane> Panes { get; }
     /// <summary>浮层布局（第五个持久化文件）：与 <see cref="Panes"/> reconcile 之后的每窗格布局 + 全局外观。</summary>
     OverlayLayout OverlayLayout { get; }
+    /// <summary>浮层布局是否已从磁盘恢复（或已放弃恢复）。自动主题色等非用户改动须等恢复完成再写，避免抢先落盘把存档冲掉。</summary>
+    bool OverlayRecovered => true;
     /// <summary>应用一份改过的浮层布局：内存即时生效、落盘排队（与既有四个文件同一条写路径）。</summary>
     bool ApplyOverlayLayout(OverlayLayout mutated);
     /// <summary>触发它的热键 key 传下去，只用于诊断来源——声明式模板那条路本来就这么记。</summary>

@@ -584,23 +584,9 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
-    public void ChitenHoldDisabledOrMissingPrerequisiteFallsBackToCombo()
+    public void ChitenHoldMissingPrerequisiteFallsBackToCombo()
     {
         var actions = new[] { State(Leaping, LeapingId), State(Yukikaze, YukikazeId) };
-
-        // 开关关闭：地天+崩破齐备也不蓄势，照常打连击。
-        var disabledSettings = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
-        {
-            [SamuraiPvpSettings.AutoChitenLeapingHold] = SettingValue.FromBool(false),
-        };
-        var disabledFrame = BuildFrame(
-            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
-            statuses: [SelfStatus(ChitenStatusId), Mark(EnemyA)],
-            actions: actions);
-        var disabled = new SamuraiPvpPolicy().Gcd(
-            disabledFrame, new ResolverContext(1, default, disabledSettings), out _);
-        Assert.Equal(ResolverOutcome.Execute, disabled.Outcome);
-        Assert.Equal(Yukikaze.Key, disabled.Intent.ActionKey);
 
         // 无地天 buff：只有崩破时不蓄势。
         var noChitenFrame = BuildFrame(
@@ -2174,6 +2160,15 @@ public sealed class SamuraiPvpPolicyTests
         Assert.Equal(3, frozen.Resolvers.Count);
         Assert.NotNull(frozen.Ui);
         Assert.NotEmpty(frozen.Ui.Changelog);
+        // 地天蓄势停手改为默认策略，不再作为开关暴露；PvP 开关面板排除 PvE 框架开关（减伤/爆发/AoE）。
+        Assert.DoesNotContain(frozen.Ui.Controls, c => c.Key == "pvp-chiten-leaping-hold");
+        Assert.Equal(
+            [
+                FrameworkCombatToggleKeys.AutoMitigation,
+                FrameworkCombatToggleKeys.Burst,
+                FrameworkCombatToggleKeys.Aoe,
+            ],
+            frozen.Ui.ExcludedFrameworkToggleKeys);
         Assert.Contains(frozen.StandalonePanels, panel => panel is PriorityDebugPanelBase);
         Assert.Contains(SamuraiPvpCommands.CommandToggleLeapingLb, frozen.CommandHandlers.Keys);
     }

@@ -14,7 +14,7 @@ internal sealed record FrameworkCombatToggle(
     private const string KeyPrefix = "host.combat.";
 
     public static readonly FrameworkCombatToggle AutoMitigation = new(
-        KeyPrefix + "auto-mitigation",
+        FrameworkCombatToggleKeys.AutoMitigation,
         "combat.auto_mitigation", // 自动减伤
         "combat.auto_mitigation_short", // 减伤
         "combat.auto_mitigation_hint", // 统一控制自动自保、护盾、团减与死刑减伤
@@ -22,7 +22,7 @@ internal sealed record FrameworkCombatToggle(
         static (combat, enabled) => combat.IsAutoMitigationEnabled = enabled);
 
     public static readonly FrameworkCombatToggle Burst = new(
-        KeyPrefix + "burst",
+        FrameworkCombatToggleKeys.Burst,
         "combat.burst_enabled", // 启用爆发
         "combat.burst_enabled_short", // 爆发
         "combat.burst_enabled_hint", // 控制所有 ACR 的自动爆发和爆发药
@@ -30,7 +30,7 @@ internal sealed record FrameworkCombatToggle(
         static (combat, enabled) => combat.IsBurstEnabled = enabled);
 
     public static readonly FrameworkCombatToggle Aoe = new(
-        KeyPrefix + "aoe",
+        FrameworkCombatToggleKeys.Aoe,
         "combat.aoe_enabled", // 启用AoE
         "combat.aoe_enabled_short", // AoE
         "combat.aoe_enabled_hint", // 控制所有 ACR 的范围伤害技能与AoE目标推荐
@@ -38,7 +38,7 @@ internal sealed record FrameworkCombatToggle(
         static (combat, enabled) => combat.IsAoeEnabled = enabled);
 
     public static readonly FrameworkCombatToggle AutoInterrupt = new(
-        KeyPrefix + "auto-interrupt",
+        FrameworkCombatToggleKeys.AutoInterrupt,
         "actions.auto_interrupt", // 自动打断读条
         "actions.auto_interrupt_short", // 打断
         "actions.auto_interrupt_hint", // 自动打断读条说明

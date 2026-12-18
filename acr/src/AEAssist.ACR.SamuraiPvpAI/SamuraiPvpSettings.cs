@@ -8,7 +8,6 @@ namespace AEAssist.ACR.SamuraiPvpAI;
 internal static class SamuraiPvpSettings
 {
     public const string AutoLeapingLb = "pvp-auto-leaping-lb";
-    public const string AutoChitenLeapingHold = "pvp-chiten-leaping-hold";
     public const string LeapingKillCount = "pvp-leaping-kill-count";
     public const string LeapingSafetyStop = "pvp-leaping-safety-stop";
     public const string LeapingPause = "pvp-pause-leaping-lb";
@@ -49,6 +48,11 @@ internal static class SamuraiPvpSettings
     private static RotationUi BuildUi() =>
         new AcrStandardUiBuilder()
             .ConfigureStandardOverlayPanes("ai.sam.pvp")
+            // PvP 开关面板只保留 PvP 技能开关：爆发/AoE/减伤是 PvE 框架开关，不进 PvP 面板。
+            .ExcludeFrameworkToggles(
+                FrameworkCombatToggleKeys.AutoMitigation,
+                FrameworkCombatToggleKeys.Burst,
+                FrameworkCombatToggleKeys.Aoe)
             .AddToggle(
                 AutoLeapingLb,
                 "ai.sam.pvp.auto_leaping_lb",
@@ -56,14 +60,6 @@ internal static class SamuraiPvpSettings
                 defaultValue: true,
                 sectionKey: "ai.sam.pvp.section.lb",
                 descriptionKey: "ai.sam.pvp.auto_leaping_lb_hint",
-                includeInOverlay: true)
-            .AddToggle(
-                AutoChitenLeapingHold,
-                "ai.sam.pvp.auto_chiten_leaping_hold",
-                "ai.sam.pvp.short.auto_chiten_leaping_hold",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.lb",
-                descriptionKey: "ai.sam.pvp.auto_chiten_leaping_hold_hint",
                 includeInOverlay: true)
             .AddIntSetting(
                 LeapingKillCount,
@@ -216,6 +212,11 @@ internal static class SamuraiPvpSettings
                 defaultValue: true,
                 sectionKey: "ai.sam.pvp.section.role",
                 descriptionKey: "ai.sam.pvp.role_action_container_hint")
+            .AddChangelog(
+                "1.0.17",
+                "2026-12-18",
+                "ai.sam.pvp.changelog.1_0_17.title",
+                "ai.sam.pvp.changelog.1_0_17.ui")
             .AddChangelog(
                 "1.0.16",
                 "2026-12-17",

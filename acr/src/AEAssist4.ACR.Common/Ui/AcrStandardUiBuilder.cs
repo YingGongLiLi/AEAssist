@@ -18,6 +18,7 @@ public sealed class AcrStandardUiBuilder
     private readonly List<OverlayPane> _explicitPanes = [];
     private readonly List<string> _overlayToggleKeys = [];
     private readonly List<string> _overlayHotkeyKeys = [];
+    private readonly List<string> _excludedFrameworkToggleKeys = [];
 
     private string _controlsPaneKey = "controls";
     private string _controlsPaneTitleKey = string.Empty;
@@ -375,6 +376,16 @@ public sealed class AcrStandardUiBuilder
             .ConfigureHotkeysPane("hotkeys", $"{prefix}.overlay.hotkeys_title", hotkeysPerRow);
     }
 
+    /// <summary>从自动追加的浮层开关窗中排除指定框架开关键（如 <see cref="FrameworkCombatToggleKeys.Burst"/>）。</summary>
+    public AcrStandardUiBuilder ExcludeFrameworkToggles(params string[] keys)
+    {
+        ArgumentNullException.ThrowIfNull(keys);
+        foreach (var key in keys)
+            if (!string.IsNullOrWhiteSpace(key) && !_excludedFrameworkToggleKeys.Contains(key, StringComparer.Ordinal))
+                _excludedFrameworkToggleKeys.Add(key);
+        return this;
+    }
+
     /// <summary>构建不可变的 <see cref="RotationUi"/> 声明。</summary>
     public RotationUi Build()
     {
@@ -404,6 +415,7 @@ public sealed class AcrStandardUiBuilder
             Presets = _presets.ToArray(),
             Panes = panes,
             Changelog = _changelog.ToArray(),
+            ExcludedFrameworkToggleKeys = _excludedFrameworkToggleKeys.ToArray(),
         };
     }
 }

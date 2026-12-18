@@ -361,19 +361,14 @@ internal sealed class SamuraiPvpPolicy
     }
 
     /// <summary>
-    /// 地天蓄势停手判定（GCD/oGCD 通道共用，结果与计时按帧维护）：
-    /// 开关开启、自动斩铁剑未暂停、斩铁剑本身就绪、自身处于地天反击姿态、且 20 米内已有我方崩破时，
+    /// 地天蓄势停手判定（GCD/oGCD 通道共用，结果与计时按帧维护；默认策略，无开关）：
+    /// 自动斩铁剑未暂停、斩铁剑本身就绪、自身处于地天反击姿态、且 20 米内已有我方崩破时，
     /// 在 ChitenHoldMaxMs 内暂停 GCD 连击并让输出型 oGCD 让路，给斩铁剑留出可随时插队的空闲窗口，
     /// 同时让地天反击继续给更多敌人挂崩破。窗口可被自保链撤销（见 <see cref="ShouldYieldToSelfSave"/>），
     /// 斩铁剑释放或崩破/地天消失后重新具备蓄势资格。
     /// </summary>
     private bool ShouldChitenHold(ICombatFrame frame, ICallbackContext context)
     {
-        if (!SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.AutoChitenLeapingHold, true))
-        {
-            _chitenHoldStartMs = long.MinValue;
-            return false;
-        }
         // 斩铁剑关闭/暂停时停手没有意义；斩铁剑未就绪（槽未满/不可用）也不停，避免空等。
         if (!SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.AutoLeapingLb, true)
             || _leapingLbPaused

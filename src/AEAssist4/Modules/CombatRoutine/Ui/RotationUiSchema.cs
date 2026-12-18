@@ -79,7 +79,11 @@ public sealed partial class RotationUiService
     // 自定义窗格中优先复用标准键，其次用第一个 Controls 窗。保留布局使用的原窗格键。
     internal static IReadOnlyList<OverlayPane> BuildOverlayPanes(RotationUi ui)
     {
-        var frameworkKeys = FrameworkCombatToggle.All.Select(toggle => toggle.OverlayKey(ui.Controls, ui.Hotkeys)).ToArray();
+        var excluded = ui.ExcludedFrameworkToggleKeys;
+        var frameworkKeys = FrameworkCombatToggle.All
+            .Where(toggle => !ContainsKey(excluded, toggle.Key))
+            .Select(toggle => toggle.OverlayKey(ui.Controls, ui.Hotkeys))
+            .ToArray();
         if (ui.Panes.Count == 0)
         {
             return Array.AsReadOnly(new[]
@@ -178,7 +182,16 @@ public sealed partial class RotationUiService
         Presets = Array.AsReadOnly(value.Presets.Select(Freeze).ToArray()),
         Panes = Array.AsReadOnly(value.Panes.Select(Freeze).ToArray()),
         Changelog = Array.AsReadOnly(value.Changelog.Select(Freeze).ToArray()),
+        ExcludedFrameworkToggleKeys = Array.AsReadOnly(value.ExcludedFrameworkToggleKeys.ToArray()),
     };
+
+    private static bool ContainsKey(IReadOnlyList<string> keys, string key)
+    {
+        for (var i = 0; i < keys.Count; i++)
+            if (string.Equals(keys[i], key, StringComparison.Ordinal))
+                return true;
+        return false;
+    }
     private static NamedSettingPreset Freeze(NamedSettingPreset x) => new(x.Key, Array.AsReadOnly(x.MutationKeys.ToArray()));
     private static RotationChangelogEntry Freeze(RotationChangelogEntry x) => new(x.Version, x.Date, x.TitleKey, Array.AsReadOnly(x.ItemKeys.ToArray()));
     // 窗格本身也要逐字段抄：`ItemKeys` 是集合，不抄就会把作者那份（可变的）列表直接带进会话画的副本里。

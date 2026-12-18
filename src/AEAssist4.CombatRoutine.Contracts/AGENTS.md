@@ -5,9 +5,10 @@
 ## 本目录顶层类型与直属子目录
 
 直属 `.cs`：
-- `AuthoringContracts.cs` — `RotationUi`、`UiControl`/`UiControlKind`、`UiOption`、`UiDependency`/`UiDependencyOperator`、`Binding`/`BindingKind`、`NamedSettingMutation`、`NamedSettingPreset`、`RotationChangelogEntry`、`RotationHotkey`、`HotkeyChord`/`HotkeyConsumePolicy`、`OverlayPane`/`OverlayPaneKind`、`SettingValue`/`SettingValueKind`、`SettingsOwner`、`HostPreferenceKey`/`HostPreferenceRead`/`HostPreferenceReadKind`、`CustomOpenerStep`。
+- `AuthoringContracts.cs` — `RotationUi`（含 `Panes`/`ExcludedFrameworkToggleKeys` 等具名 `init` 扩展）、`UiControl`/`UiControlKind`、`UiOption`、`UiDependency`/`UiDependencyOperator`、`Binding`/`BindingKind`、`NamedSettingMutation`、`NamedSettingPreset`、`RotationChangelogEntry`、`RotationHotkey`、`HotkeyChord`/`HotkeyConsumePolicy`、`OverlayPane`/`OverlayPaneKind`、`SettingValue`/`SettingValueKind`、`SettingsOwner`、`HostPreferenceKey`/`HostPreferenceRead`/`HostPreferenceReadKind`、`CustomOpenerStep`。
 - `FrameworkBurst.cs` — `FrameworkBurst`（`burst.on` / `burst.off`）。
 - `FrameworkInterrupt.cs` — `FrameworkInterrupt`（`interrupt.on` / `interrupt.off`）。
+- `FrameworkCombatToggleKeys.cs` — `FrameworkCombatToggleKeys`（`host.combat.auto-mitigation` / `burst` / `aoe` / `auto-interrupt`），供 `RotationUi.ExcludedFrameworkToggleKeys` 引用。
 - `SettingsExt.cs` — `CallbackContextSettingsExtensions`、`SettingAccessException`。
 - `VirtualKeys.cs` — `VirtualKeys`。
 

@@ -414,6 +414,9 @@ public sealed record RotationUi(
     /// <summary>循环更新日志（默认为空列表）。</summary>
     public IReadOnlyList<RotationChangelogEntry> Changelog { get; init; } = [];
 
+    /// <summary>不追加到浮层开关窗的框架开关键（见 <see cref="FrameworkCombatToggleKeys"/>；使用 <c>init</c> 保持主构造签名兼容）。</summary>
+    public IReadOnlyList<string> ExcludedFrameworkToggleKeys { get; init; } = [];
+
     /// <summary>空 UI（无控件/设置/热键）。</summary>
     public static RotationUi Empty { get; } = new([], [], []);
 }

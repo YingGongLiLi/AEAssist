@@ -184,6 +184,29 @@ public sealed class OverlayPaneContractTests
         Assert.Contains("Invalid UI binding.", error.Message, StringComparison.Ordinal);
     }
 
+    // 声明了 ExcludedFrameworkToggleKeys 的 ACR：指定的框架开关不追加到开关窗，其余框架开关照常追加。
+    [Fact]
+    public async Task ExcludedFrameworkTogglesAreNotAppendedToTheControlsPane()
+    {
+        using var directory = new TemporaryDirectory();
+        var definition = Ui([new OverlayPane("controls", "controls.title", OverlayPaneKind.Controls, ["one"])]) with
+        {
+            ExcludedFrameworkToggleKeys =
+            [
+                FrameworkCombatToggleKeys.AutoMitigation,
+                FrameworkCombatToggleKeys.Burst,
+                FrameworkCombatToggleKeys.Aoe,
+            ],
+        };
+
+        var service = new RotationUiService();
+        await using var session = service.CreateSession(Identity, PackageSessionKey.Create("overlay-excluded"), directory.Path, definition, new HashSet<string>());
+        var pane = Assert.Single(session.Panes, p => p.Kind == OverlayPaneKind.Controls);
+        Assert.Equal(["one", FrameworkCombatToggle.AutoInterrupt.Key], pane.ItemKeys);
+        // Freeze 也要把排除列表抄进会话定义，避免声明面与渲染面不一致。
+        Assert.Equal(definition.ExcludedFrameworkToggleKeys, session.Definition.ExcludedFrameworkToggleKeys);
+    }
+
     private static RotationIdentity Identity => new(new("package"), new("rotation"));
 
     // 一份最小但完整的声明：两个 Toggle、一条绑 mutation 的热键、一条 mutation 声明。

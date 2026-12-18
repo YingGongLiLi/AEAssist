@@ -59,6 +59,9 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
     private PackageSessionKey _sessionKey;
     private long _customHotkeysVersion = -1;
     private OverlayLayout? _sessionLayout;
+    private bool _hasModeTheme;
+    private PackageSessionKey _modeThemeSessionKey;
+    private bool _modeThemeIsPvp;
     private long? _dirtySinceMs;
     private long _seenGateSequence;
     private long _gateToastExpiresAtMs;
@@ -125,6 +128,8 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         if (_ui.Current is not { } session)
         {
             ForgetSession();
+            // 没有会话（未登录或该职业没有可用 ACR）时也按所在区域切主题色。
+            UiColors.SetAccent(OverlayItemHelper.ModeAccent(_combatRoutine.IsPvpArea));
             return;
         }
 
@@ -137,6 +142,8 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
             AdoptSessionLayout(session.OverlayLayout);
         }
 
+        // 主题色跟随模式：PvP 区域绯红、PvE 区域雾蓝；会话或模式切换时写入当前会话布局。
+        ApplyModeTheme(session, _combatRoutine.IsPvpArea);
         var layout = _sessionLayout;
         if (layout is null)
             return;
@@ -207,6 +214,30 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         AdoptSessionLayout(session.OverlayLayout);
         _dirtySinceMs = null;
         return true;
+    }
+
+    // 主题色跟随模式：PvP 区域绯红、PvE 区域雾蓝。会话或模式切换时写入当前布局，
+    // 同一模式下仍可在总览里手动微调；全局强调色与各面板都从这份布局的主色取。
+    internal void ApplyModeTheme(IRotationUiSession session, bool isPvpMode)
+    {
+        // 等布局从磁盘恢复后再写：抢先 ApplyOverlayLayout 会把 _overlayDirty 置真，导致存档里的布局被丢弃。
+        if (!session.OverlayRecovered)
+            return;
+        if (_hasModeTheme && _modeThemeIsPvp == isPvpMode && _modeThemeSessionKey == session.SessionKey)
+            return;
+        _hasModeTheme = true;
+        _modeThemeIsPvp = isPvpMode;
+        _modeThemeSessionKey = session.SessionKey;
+
+        var target = OverlayItemHelper.ModeAccent(isPvpMode);
+        var layout = session.OverlayLayout;
+        var accent = layout.AccentColor;
+        if (accent is { Length: 3 } current
+            && Math.Abs(current[0] - target.X) < 1e-4
+            && Math.Abs(current[1] - target.Y) < 1e-4
+            && Math.Abs(current[2] - target.Z) < 1e-4)
+            return;
+        ApplyImmediateLayout(session, OverlayLayoutEdit.SetAccentColor(layout, target.X, target.Y, target.Z));
     }
 
     private void SyncSession(IRotationUiSession session)
@@ -304,6 +335,7 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         _panes.Clear();
         _panelStates.Clear();
         _sessionLayout = null;
+        _hasModeTheme = false;
         _dirtySinceMs = null;
         _gateToastExpiresAtMs = 0;
         _activeGateReason = HotkeyGateReason.None;

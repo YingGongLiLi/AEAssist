@@ -284,9 +284,7 @@ public sealed partial class SimulatedCombatWorld
         {
             var mainGroup = RecastGroupOf(spec);
             var mainPerCharge = PerChargeOf(spec);
-            var usedAdditionalGcd = spec.UsesAdditionalGlobalCooldown;
-            var additionalGcdPerCharge = usedAdditionalGcd ? Math.Max(1, (long)(_gcdDurationMs * ActionSpeedMultiplier)) : 0L;
-            UseRecastCharge(spec);
+            var additionalGcdPerCharge = UseRecastCharge(spec);
             _castingActionId = actionId;
             _castRemainingMs = castMs;
             _castGeneration++;
@@ -298,7 +296,7 @@ public sealed partial class SimulatedCombatWorld
                 castMs,
                 mainGroup,
                 mainPerCharge,
-                usedAdditionalGcd,
+                spec.UsesAdditionalGlobalCooldown,
                 additionalGcdPerCharge);
             ScheduleCastEvent(_castGeneration);
             LastActionId = actionId;

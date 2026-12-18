@@ -48,6 +48,64 @@ public sealed class MitigationSchedulingTests
     }
 
     [Fact]
+    public void BossModTankBusterPlayersMaskResolvesCastlessSelfAndAllyTankBuster()
+    {
+        // 无敌方读条时，依据 TankBusterPlayersMask（bit 0 = 自己，bit 2 = 3 号位坦克）精确锁定死刑目标且不误触发团减。
+        var scheduler = new CombatScheduler(new CombatRoutineSettings { AutoMitigation = true }, aoeActions: null);
+        using var rotation = new MitigationRotation(tankBuster: true, includePartyTargets: true);
+        var allyTank = new PartyMemberSnapshot(3, 77UL, JobId.Warrior, 100, 100, 100, 10_000, 10_000, false)
+        {
+            Role = JobRole.Tank,
+            IsTargetable = true
+        };
+        var frame = Frame(1_000, []) with
+        {
+            Player = default(PlayerSnapshot) with { ObjectId = 7, JobId = JobId.Paladin, Role = JobRole.Tank, IsDead = false },
+            Party = new[] { allyTank }
+        };
+        var state = State(1_000, gcd: 0) with
+        {
+            TankBusterAtMs = 3_000,
+            RaidwideAtMs = 3_000,
+            TankBusterPlayersMask = 0b0001UL
+        };
+
+        Assert.True(scheduler.ExecuteFrame(frame, state, new Host(), rotation, true, false).Succeeded);
+        Assert.Equal(1, rotation.TankBusterCalls);
+        Assert.Equal(0, rotation.Calls);
+        Assert.Equal(7UL, rotation.LastRequest.TargetObjectId);
+        Assert.Equal(MitigationHintSource.BossModTankBuster, Assert.IsType<MitigationVerdict>(scheduler.Verdicts.LastMitigation).Incoming.Source);
+
+        // 仅点名 3 号位搭档坦克时，由己方触发对队友 77 的单减保护。
+        var allyScheduler = new CombatScheduler(new CombatRoutineSettings { AutoMitigation = true }, aoeActions: null);
+        using var allyRotation = new MitigationRotation(tankBuster: true, includePartyTargets: true);
+        var allyState = State(1_000, gcd: 0) with
+        {
+            TankBusterAtMs = 3_000,
+            TankBusterPlayersMask = 0b0100UL
+        };
+        Assert.True(allyScheduler.ExecuteFrame(frame, allyState, new Host(), allyRotation, true, false).Succeeded);
+        Assert.Equal(1, allyRotation.TankBusterCalls);
+        Assert.Equal(77UL, allyRotation.LastRequest.TargetObjectId);
+    }
+
+    [Theory]
+    [InlineData(2.0f, false)]
+    [InlineData(6.0f, true)]
+    public void BossModConfiguredLeadWindowsControlMitigationTriggerTime(float leadSeconds, bool expectedTriggered)
+    {
+        var scheduler = new CombatScheduler(
+            new CombatRoutineSettings { AutoMitigation = true, BossModRaidwideLeadSeconds = leadSeconds },
+            aoeActions: null,
+            diagnosticsEnabled: false);
+        using var rotation = new MitigationRotation();
+        var state = State(1_000) with { RaidwideAtMs = 6_000 }; // 距离命中 5.0s
+
+        Assert.Equal(expectedTriggered, scheduler.ExecuteFrame(Frame(1_000, []), state, new Host(), rotation, true, false).Succeeded);
+        Assert.Equal(expectedTriggered ? 1 : 0, rotation.Calls);
+    }
+
+    [Fact]
     public void AListedTankBusterKeepsItsNativeSourceAndIsHandledOnlyOnce()
     {
         var scheduler = new CombatScheduler(new CombatRoutineSettings { AutoMitigation = true }, aoeActions: null,

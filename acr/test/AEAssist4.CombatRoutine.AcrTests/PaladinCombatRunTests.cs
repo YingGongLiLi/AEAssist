@@ -622,6 +622,7 @@ public sealed class PaladinCombatRunTests
 
             var baseFrame = default(CombatFrame) with
             {
+                Encounter = default(EncounterSnapshot) with { IsHighEndDuty = true },
                 Player = default(PlayerSnapshot) with { JobId = JobId.Paladin, IsDead = false, ObjectId = 1, Level = 100, HitboxRadiusYalms = 0.5f },
                 Entities = new[] { boss },
                 ActionStates = States(rampartReady: true)

@@ -695,6 +695,7 @@ public sealed class DarkKnightCombatRunTests
             var earlyFrame = default(CombatFrame) with
             {
                 Header = new(500, 1, 1),
+                Encounter = default(EncounterSnapshot) with { IsHighEndDuty = true },
                 Player = player,
                 Entities = new[] { boss },
                 ActionStates = actionStates

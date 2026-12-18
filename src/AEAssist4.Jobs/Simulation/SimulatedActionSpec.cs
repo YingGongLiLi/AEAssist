@@ -59,6 +59,8 @@ public readonly record struct SimulatedActionSpec(
     public float Potency { get; init; }
     /// <summary>此战技耗自己的复唱或充能，同时启动和受公共 GCD 限制。</summary>
     public bool UsesAdditionalGlobalCooldown { get; init; }
+    /// <summary>附加公共冷却的固定时长（毫秒）。0 表示沿用受速度影响的常规 GCD，不改变技能独立复唱。</summary>
+    public long FixedAdditionalGcdMs { get; init; }
     /// <summary>此魔法的 GCD 复唱按场景的咏唱速度缩放。</summary>
     public bool UsesSpellSpeed { get; init; }
     /// <summary>AoE 半径（雅尔姆，0 为单体）；非零时对主目标以外半径内的可选中敌对实体结算范围伤害。</summary>

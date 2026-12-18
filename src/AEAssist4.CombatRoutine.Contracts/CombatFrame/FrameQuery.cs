@@ -306,9 +306,14 @@ public static class FrameQuery
     /// 对敌对目标则读 <see cref="EntitySnapshot.CastRemainingMs"/>——那是打断窗口的依据。</summary>
     public static long? PlayerCastRemainingMs<TFrame>(in TFrame frame) where TFrame : ICombatFrame => frame.Player.CastRemainingMs;
 
-    /// <summary>当前帧是否禁止发起普通读条（正在移动、被宿主断条防抖/机制锁读条，或世界机制允许读条上限 &lt;= 0）。</summary>
+    /// <summary>外部世界提示当前脚下站位是否不安全；未提供判定或安全时返回 false。</summary>
+    public static bool IsPositionUnsafe<TFrame>(in TFrame frame) where TFrame : ICombatFrame
+        => frame.WorldHints.IsPositionSafe == false;
+
+    /// <summary>当前帧是否禁止发起普通读条（正在移动、被宿主断条防抖/机制锁读条、世界机制允许读条上限 &lt;= 0，或脚下危险且未提供读条时间上限）。</summary>
     public static bool CannotHardcast<TFrame>(in TFrame frame) where TFrame : ICombatFrame
-        => frame.Player.IsMoving == true || frame.HoldCasts || frame.WorldHints.MaxCastTimeMs is <= 0;
+        => frame.Player.IsMoving == true || frame.HoldCasts || frame.WorldHints.MaxCastTimeMs is <= 0
+            || frame.WorldHints is { IsPositionSafe: false, MaxCastTimeMs: null };
 
     /// <summary>指定实体当前读条剩余毫秒；没在读条或实体不存在返回 null。</summary>
     public static long? CastRemainingMs<TFrame>(in TFrame frame, ulong objectId) where TFrame : ICombatFrame

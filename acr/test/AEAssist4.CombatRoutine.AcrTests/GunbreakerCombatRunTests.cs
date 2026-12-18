@@ -641,6 +641,7 @@ public sealed class GunbreakerCombatRunTests
                 default(CombatFrame) with
                 {
                     Header = new(sampledAtMs, 1, 1),
+                    Encounter = default(EncounterSnapshot) with { IsHighEndDuty = true },
                     Player = default(PlayerSnapshot) with
                     {
                         JobId = JobId.Gunbreaker, IsDead = false, ObjectId = 1, Level = 100, CurrentHp = 100_000, MaxHp = 100_000, HitboxRadiusYalms = 0.5f

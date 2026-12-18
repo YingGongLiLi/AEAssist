@@ -407,15 +407,15 @@ internal static class SamuraiPvpOgcdRules
             : ResolverResult.NoDecision;
     }
 
-    // 4. 明镜止水（29536）：20 米内有目标且未处于雪月花预备时开启，随后由 GCD 规则打出终结与回返。
-    //    明镜止水是瞬发自身能力技，移动中也能发动，不能因为 Player.IsMoving 就停手（PvP 几乎全程在移动）。
+    // 4. 明镜止水（29536）：主要作为净化的平替（见 RulePurifyMeikyo），只在周围人不多时作为输出手段。
+    //    - 人多（≥3）：保留给净化，不主动当输出开；只有净化本身不可用（冷却/没蓝）时才主动开出来顶控，
+    //      此时它就是唯一免控底牌，不要求站定或贴近（瞬发自身能力技）。
+    //    - 周围人不多（<3）：可作输出手段，但必须保证开出来就能接出天道雪月花（41454 → 41455）：
+    //      目标在终结射程（OgiRange 8 米）内且玩家已停稳。实测整场 6 次明镜 0 次天道雪月花，
+    //      全是移动中或目标在 20 米外时开的，开出来读不出就被移动打断/目标跑掉白白浪费。
     private static ResolverResult EvaluateMeikyo(in SamuraiPvpOgcdContext ctx)
     {
         if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoMeikyo, true))
-            return ResolverResult.NoDecision;
-        // 人多时明镜止水不主动开去触发输出（留给净化做平替，见 RulePurifyMeikyo）；
-        // 但净化在冷却/没有充能时，它就是唯一的免控底牌，此时即使人多也主动开出来顶控并接天道雪月花。
-        if (ctx.NearbyEnemies >= 3 && !ctx.HasPurifyableDebuff && ReadySelf(ctx.Frame, Purify))
             return ResolverResult.NoDecision;
         if (ctx.HasTendoProc || ctx.HasMeikyoFinisherPending)
             return ResolverResult.NoDecision;
@@ -426,6 +426,14 @@ internal static class SamuraiPvpOgcdRules
             return ResolverResult.NoDecision;
         }
         if (!Ready(ctx.Frame, Meikyo, out var resolved) || resolved != MeikyoId)
+            return ResolverResult.NoDecision;
+
+        if (ctx.NearbyEnemies >= 3)
+            return ReadySelf(ctx.Frame, Purify) ? ResolverResult.NoDecision : OgcdSelf(Meikyo);
+
+        if (distance > OgiRange)
+            return ResolverResult.NoDecision;
+        if (ctx.Frame.Player.IsMoving == true || ctx.CastUnstable || ctx.Frame.HoldCasts)
             return ResolverResult.NoDecision;
         return OgcdSelf(Meikyo);
     }

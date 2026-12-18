@@ -95,7 +95,8 @@ internal readonly ref struct SamuraiPvpOgcdContext
         bool targetLeavingRange = false,
         bool stunReady = false,
         long guardRemainingMs = 0,
-        float enemyCentroidDistance = float.MaxValue)
+        float enemyCentroidDistance = float.MaxValue,
+        bool castUnstable = false)
     {
         Frame = frame;
         Context = context;
@@ -129,6 +130,7 @@ internal readonly ref struct SamuraiPvpOgcdContext
         StunReady = stunReady;
         GuardRemainingMs = guardRemainingMs;
         EnemyCentroidDistance = enemyCentroidDistance;
+        CastUnstable = castUnstable;
     }
 
     public readonly ICombatFrame Frame;
@@ -171,4 +173,6 @@ internal readonly ref struct SamuraiPvpOgcdContext
     public readonly long GuardRemainingMs;
     /// <summary>到敌群重心的距离（雅尔姆；20 米内无敌人时为 float.MaxValue）：用于判断是否真的贴到敌群。</summary>
     public readonly float EnemyCentroidDistance;
+    /// <summary>玩家刚移动过（尚未停稳 CastStationaryMs）：明镜输出模式此时不主动开，避免开出来读不出天道雪月花。</summary>
+    public readonly bool CastUnstable;
 }

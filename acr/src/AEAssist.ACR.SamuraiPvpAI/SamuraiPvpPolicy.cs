@@ -365,7 +365,8 @@ internal sealed class SamuraiPvpPolicy
             stunReady: FrameQuery.ActionReadyForExplicitTarget(frame, Stun.Key),
             guardRemainingMs: SamuraiPvpTargeting.TryGetSelfStatusRemainingMs(
                 frame, SamuraiPvpActions.GuardStatusId, out var guardRemaining) ? guardRemaining : 0,
-            enemyCentroidDistance: spatial.EnemyCentroidDistance);
+            enemyCentroidDistance: spatial.EnemyCentroidDistance,
+            castUnstable: IsCastUnstable(frame));
 
         var result = SamuraiPvpOgcdRules.Evaluate(in ctx, out matchedRuleId);
         var now = frame.Header.SampledAtMs;

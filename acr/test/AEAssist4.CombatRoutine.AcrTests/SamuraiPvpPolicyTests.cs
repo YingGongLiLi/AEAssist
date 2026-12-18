@@ -1459,38 +1459,52 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
-    public void OgcdMeikyoCastsWhileMovingAndWithinTargetRange()
+    public void OgcdMeikyoOutputModeRequiresFewEnemiesStationaryAndFinisherRange()
     {
-        var policy = new SamuraiPvpPolicy();
-
-        // 明镜止水是瞬发自身能力技：移动中且目标在 20 米内也应发动（Hitbox 距离 9 米 > 旧 8 米门槛）。
-        var moving = BuildFrame(
-            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
-            actions: [State(Meikyo, MeikyoId)],
-            isMoving: true);
-        var result = policy.Ogcd(moving, new ResolverContext(1, default), out var ruleId);
+        // 明镜止水主要作为净化的平替；只有周围人不多（<3）时才作为输出手段，
+        // 且必须保证开出来就能接出天道雪月花（41454）：目标在终结射程 8 米内且玩家已停稳。
+        var ready = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            actions: [State(Meikyo, MeikyoId)]);
+        var result = new SamuraiPvpPolicy().Ogcd(ready, new ResolverContext(1, default), out var ruleId);
         Assert.Equal(ResolverOutcome.Execute, result.Outcome);
         Assert.Equal(SamuraiPvpOgcdRules.RuleMeikyo, ruleId);
         Assert.Equal(Meikyo.Key, result.Intent.ActionKey);
         Assert.Equal(ActionTarget.Self, result.Intent.Target);
 
-        // 已处于天道雪月花预备（3203）时不再重复开明镜止水。
-        var tendo = BuildFrame(
-            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
-            statuses: [SelfStatus(TendoProcStatusId)],
+        // 移动中不主动开输出明镜（实测移动中开的明镜一次都读不出 41454，白耗一套连招）。
+        var moving = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
             actions: [State(Meikyo, MeikyoId)],
             isMoving: true);
         Assert.Equal(
             ResolverOutcome.NoDecision,
-            policy.Ogcd(tendo, new ResolverContext(1, default), out _).Outcome);
+            new SamuraiPvpPolicy().Ogcd(moving, new ResolverContext(1, default), out _).Outcome);
+
+        // 目标在终结射程（8 米）外：开了也接不出天道雪月花，不主动开。
+        var far = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(12, 0, 0))],
+            actions: [State(Meikyo, MeikyoId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            new SamuraiPvpPolicy().Ogcd(far, new ResolverContext(1, default), out _).Outcome);
+
+        // 已处于天道雪月花预备（3203）时不再重复开明镜止水。
+        var tendo = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(Meikyo, MeikyoId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            new SamuraiPvpPolicy().Ogcd(tendo, new ResolverContext(1, default), out _).Outcome);
 
         // 目标超出 20 米（无法选主目标）时不空开。
-        var far = BuildFrame(
+        var outOfRange = BuildFrame(
             enemies: [EnemyPlayer(EnemyA, new Vector3(30, 0, 0))],
             actions: [State(Meikyo, MeikyoId)]);
         Assert.Equal(
             ResolverOutcome.NoDecision,
-            policy.Ogcd(far, new ResolverContext(1, default), out _).Outcome);
+            new SamuraiPvpPolicy().Ogcd(outOfRange, new ResolverContext(1, default), out _).Outcome);
     }
 
     [Fact]

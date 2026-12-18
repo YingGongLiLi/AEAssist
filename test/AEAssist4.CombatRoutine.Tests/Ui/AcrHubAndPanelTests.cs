@@ -142,6 +142,51 @@ public sealed class AcrHubAndPanelTests
     }
 
     [Fact]
+    public void AcrHubPvpPagesAppearOnlyWhenPvpModeProvidesThem()
+    {
+        var descriptors = new StandalonePanelDescriptor[]
+        {
+            new("debug", "title.debug", DefaultOpen: true, DefaultPoppedOut: false),
+        };
+        var layout = OverlayLayoutReconcile.Apply(null, [], new(new(new("pkg"), new("rot"))), descriptors);
+
+        // PvE 模式（默认）：概览导航不含任何 PvP 页。
+        var pveEntries = AcrHubWindow.BuildNavigationEntries(descriptors, [], layout, key => key);
+        Assert.Equal(["changelog", "settings", "panels", "style", "panel:debug"], pveEntries.Select(e => e.Key).ToArray());
+        Assert.All(pveEntries, e => Assert.Null(e.PvpPageKey));
+
+        // PvP 模式：共同技能 / 目标选择器 / 在线数据三项插在设置页之后、自定义面板之前。
+        var pvpEntries = AcrHubWindow.BuildNavigationEntries(
+            descriptors,
+            [],
+            layout,
+            key => key,
+            pvpPages: new AcrHubWindow.PvpHubPages(true, true, true));
+        Assert.Equal(
+            [
+                "changelog",
+                "settings",
+                $"pvp:{AcrHubWindow.PvpCommonSkillsPageKey}",
+                $"pvp:{AcrHubWindow.PvpTargetSelectorPageKey}",
+                $"pvp:{AcrHubWindow.PvpOnlineDataPageKey}",
+                "panels",
+                "style",
+                "panel:debug",
+            ],
+            pvpEntries.Select(e => e.Key).ToArray());
+        Assert.All(
+            pvpEntries.Where(e => e.PvpPageKey is not null),
+            e => Assert.Equal(AcrHubWindow.PvpFixedIndex, e.FixedIndex));
+        Assert.Equal(
+            [
+                AcrHubWindow.PvpCommonSkillsPageKey,
+                AcrHubWindow.PvpTargetSelectorPageKey,
+                AcrHubWindow.PvpOnlineDataPageKey,
+            ],
+            pvpEntries.Where(e => e.PvpPageKey is not null).Select(e => e.PvpPageKey!).ToArray());
+    }
+
+    [Fact]
     public void AcrHubDragPayloadEncodesPaneScopeAndRejectsCrossPaneDrops()
     {
         Span<byte> buffer = stackalloc byte[64];

@@ -6,8 +6,10 @@ using AEAssist4.CombatRoutine.Contracts;
 using AEAssist4.Config;
 using AEAssist4.Framework.Log;
 using AEAssist4.Framework.MemApi;
+using AEAssist4.Framework.OnlineData;
 using AEAssist4.Framework.Services;
 using AEAssist4.Framework.Windows;
+using AEAssist4.OnlineData;
 using AEAssist4.ImGuiEx.Controls;
 using AEAssist4.ImGuiEx.Layout;
 using AEAssist4.ImGuiEx.Primitives;
@@ -19,12 +21,24 @@ using Dalamud.Interface.Utility.Raii;
 namespace AEAssist4.CombatRoutine.Ui;
 
 // ACR 总览独立浮窗（Popup 3）：左侧导航栏 + 右侧内容区，统一收纳更新日志、循环设置、
-// 自定义面板（含热键录制与冲突提示）、自定义样式（含实时迷你预览）、独立面板与自定义页签。
+// 自定义面板（含热键录制与冲突提示）、自定义样式（含实时迷你预览）、独立面板与自定义页签；
+// PvP 模式下额外收纳 PvP 专属页（PvP 共同技能 / PvP 目标选择器 / PvP 在线数据），PvE 模式不出现。
 internal sealed class AcrHubWindow
 {
     internal const int DefaultNavIndex = 1;
+    internal const int PvpFixedIndex = 4;
+    internal const string PvpCommonSkillsPageKey = "pvp-common-skills";
+    internal const string PvpTargetSelectorPageKey = "pvp-target-selector";
+    internal const string PvpOnlineDataPageKey = "pvp-online-data";
     private const string HotkeyRecordingBadge = "…";
     private const string PaneItemDragPayloadType = "AE4_HUB_PANE_ITEM";
+
+    // 当前会话在 PvP 模式下要追加到总览导航的 PvP 专属页；PvE 模式三项均为 false。
+    internal readonly record struct PvpHubPages(bool CommonSkills, bool TargetSelector, bool OnlineData)
+    {
+        public static readonly PvpHubPages None = default;
+        public bool Any => CommonSkills || TargetSelector || OnlineData;
+    }
 
     private readonly IBindingDispatcher _dispatcher;
     private readonly HotkeyCapture? _hotkeyCapture;
@@ -32,6 +46,8 @@ internal sealed class AcrHubWindow
     private readonly IClock? _clock;
     private readonly Func<OverlayStyleDefaults?> _styleDefaults;
     private readonly IMemApiData? _data;
+    private readonly PvpModeService? _pvpMode;
+    private readonly PvpOnlineDataView? _pvpOnlineData;
     private readonly CustomUiTabContext _customUiTabContext = new();
     private readonly AcrPanelContext _inlinePanelContext = new(isPoppedOut: false);
     private int _selectedNavIndex = DefaultNavIndex;
@@ -56,7 +72,9 @@ internal sealed class AcrHubWindow
         HotkeyIconSkin skin,
         IClock? clock = null,
         Func<OverlayStyleDefaults?>? styleDefaults = null,
-        IMemApiData? data = null)
+        IMemApiData? data = null,
+        PvpModeService? pvpMode = null,
+        OnlineDataCenter? onlineData = null)
     {
         _dispatcher = dispatcher;
         _hotkeyCapture = hotkeyCapture;
@@ -65,6 +83,9 @@ internal sealed class AcrHubWindow
         // 宿主样式是运行时可改的偏好，取函数而不是建窗时的一次性快照；为空时回退内置默认。
         _styleDefaults = styleDefaults ?? (static () => null);
         _data = data;
+        _pvpMode = pvpMode;
+        if (onlineData is not null && data is not null)
+            _pvpOnlineData = new PvpOnlineDataView(onlineData, data);
     }
 
     // 导航条目描述符（纯数据，便于无头测试）。
@@ -74,7 +95,8 @@ internal sealed class AcrHubWindow
         string? Badge,
         int FixedIndex,
         string? PanelKey = null,
-        string? CustomTabKey = null);
+        string? CustomTabKey = null,
+        string? PvpPageKey = null);
 
     internal int SelectedNavIndex => _selectedNavIndex;
 
@@ -84,18 +106,49 @@ internal sealed class AcrHubWindow
         IReadOnlyList<string> customTabKeys,
         OverlayLayout layout,
         Func<string, string> localize,
-        int changelogCount = 0)
+        int changelogCount = 0,
+        PvpHubPages pvpPages = default)
     {
         var changelogBadge = changelogCount > 0
             ? string.Create(CultureInfo.InvariantCulture, $"[{changelogCount}]")
             : null;
-        var entries = new List<HubSectionEntry>(4 + standalonePanels.Count + customTabKeys.Count)
+        var entries = new List<HubSectionEntry>(4 + standalonePanels.Count + customTabKeys.Count + 3)
         {
             new("changelog", localize("combat.hub_nav_changelog"), changelogBadge, 0), // 更新日志
             new("settings", localize("combat.hub_nav_settings"), null, 1),            // 循环设置
-            new("panels", localize("combat.hub_nav_panels"), null, 2),                // 自定义面板
-            new("style", localize("combat.hub_nav_style"), null, 3),                  // 自定义样式
         };
+
+        // PvP 模式下把 PvP 专属内容收纳进 ACR 总览；PvE 模式三项均为 false，导航保持原样。
+        if (pvpPages.CommonSkills)
+        {
+            entries.Add(new(
+                $"pvp:{PvpCommonSkillsPageKey}",
+                localize("combat.hub_nav_pvp_common"), // PvP 共同技能
+                null,
+                PvpFixedIndex,
+                PvpPageKey: PvpCommonSkillsPageKey));
+        }
+        if (pvpPages.TargetSelector)
+        {
+            entries.Add(new(
+                $"pvp:{PvpTargetSelectorPageKey}",
+                localize("combat.hub_nav_pvp_target"), // PvP 目标选择器
+                null,
+                PvpFixedIndex,
+                PvpPageKey: PvpTargetSelectorPageKey));
+        }
+        if (pvpPages.OnlineData)
+        {
+            entries.Add(new(
+                $"pvp:{PvpOnlineDataPageKey}",
+                localize("combat.hub_nav_pvp_online"), // PvP 在线数据
+                null,
+                PvpFixedIndex,
+                PvpPageKey: PvpOnlineDataPageKey));
+        }
+
+        entries.Add(new("panels", localize("combat.hub_nav_panels"), null, 2)); // 自定义面板
+        entries.Add(new("style", localize("combat.hub_nav_style"), null, 3));   // 自定义样式
 
         for (var i = 0; i < standalonePanels.Count; i++)
         {
@@ -201,7 +254,13 @@ internal sealed class AcrHubWindow
 
         var standalonePanels = rotation?.Rotation.StandalonePanels ?? [];
         var customTabKeys = rotation?.Rotation.CustomUiTabKeys ?? [];
-        var entries = BuildNavigationEntries(standalonePanels, customTabKeys, layout, static key => App.Loc(key), session.Definition.Changelog.Count);
+        var entries = BuildNavigationEntries(
+            standalonePanels,
+            customTabKeys,
+            layout,
+            static key => App.Loc(key),
+            session.Definition.Changelog.Count,
+            BuildPvpHubPages(session));
 
         var navItems = new NavRailItem[entries.Count];
         for (var i = 0; i < entries.Count; i++)
@@ -229,6 +288,10 @@ internal sealed class AcrHubWindow
                     case 3:
                         DrawStylePage(session, applyLayout);
                         break;
+                    case PvpFixedIndex:
+                        if (entry.PvpPageKey is not null)
+                            DrawPvpPage(session, entry.PvpPageKey);
+                        break;
                     default:
                         if (entry.PanelKey is not null && rotation is not null)
                             DrawStandalonePanelInline(session, rotation, standalonePanels, entry.PanelKey, applyLayout);
@@ -237,6 +300,50 @@ internal sealed class AcrHubWindow
                         break;
                 }
             });
+    }
+
+    // PvP 专属页只在 PvP 模式下出现；PvE 模式概览不显示任何 PvP 内容。
+    internal PvpHubPages BuildPvpHubPages(IRotationUiSession session)
+    {
+        if (!IsPvpModeActive())
+            return PvpHubPages.None;
+        return new PvpHubPages(
+            CommonSkills: AcrComponentRenderer.HasHostPageControls(session, HostPageKeys.PvpCommonSkills),
+            TargetSelector: AcrComponentRenderer.HasHostPageControls(session, HostPageKeys.PvpTargetSelector),
+            OnlineData: _pvpOnlineData is not null);
+    }
+
+    private bool IsPvpModeActive()
+    {
+        var pvp = _pvpMode ?? App.GetService<PvpModeService>();
+        if (pvp is not null)
+            return pvp.IsPvpMode;
+        // 无 PvpModeService 的环境（精简测试）退化为不存在 PvP 模式。
+        return false;
+    }
+
+    private void DrawPvpPage(IRotationUiSession session, string pageKey)
+    {
+        switch (pageKey)
+        {
+            case PvpCommonSkillsPageKey:
+                DrawPvpHostPage(session, HostPageKeys.PvpCommonSkills, "combat.hub_pvp_common_hint"); // PvP 共同技能说明
+                break;
+            case PvpTargetSelectorPageKey:
+                DrawPvpHostPage(session, HostPageKeys.PvpTargetSelector, "combat.hub_pvp_target_hint"); // PvP 目标选择说明
+                break;
+            case PvpOnlineDataPageKey:
+                _pvpOnlineData?.Draw();
+                break;
+        }
+    }
+
+    private void DrawPvpHostPage(IRotationUiSession session, string hostPageKey, string hintKey)
+    {
+        using (UiColors.Push(ImGuiCol.Text, UiColors.TextMuted()))
+            UiText.Wrapped(App.Loc(hintKey));
+        UiLayout.Spacer();
+        AcrComponentRenderer.DrawHostPageControls(session, hostPageKey, _dispatcher, _clock);
     }
 
     // 以下三个入口把总览窗口里的页直接画进调用方的窗口（不带左侧导航）：状态胶囊展开的设置面板用它们把

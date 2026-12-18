@@ -8,6 +8,7 @@ using AEAssist4.Framework.Di;
 using AEAssist4.Framework.Lifecycle;
 using AEAssist4.Framework.Log;
 using AEAssist4.Framework.MemApi;
+using AEAssist4.Framework.OnlineData;
 using AEAssist4.Framework.Services;
 using AEAssist4.Framework.Windows;
 using AEAssist4.ImGuiEx.Automation;
@@ -90,7 +91,9 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         HostWindowSwitchboard? hostWindows = null,
         Configuration? configuration = null,
         IMemApiData? data = null,
-        IMemApiCombat? combat = null)
+        IMemApiCombat? combat = null,
+        PvpModeService? pvpMode = null,
+        OnlineDataCenter? onlineData = null)
     {
         _ui = ui;
         _dispatcher = dispatcher;
@@ -111,7 +114,9 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
             _skin,
             clock,
             configuration is null ? null : () => configuration.OverlayStyle,
-            data);
+            data,
+            pvpMode ?? App.GetService<PvpModeService>(),
+            onlineData ?? App.GetService<OnlineDataCenter>());
         Func<OverlayLayout, bool> applyLayout = mutated => _ui.Current is { } session && ApplyImmediateLayout(session, mutated);
         _drawer = new SettingsDrawer(dispatcher, clock, BuildLayout, applyLayout, _hubWindow, hostWindows);
         _capsule = new StatusCapsule(combatRoutine, _drawer, BuildLayout, applyLayout, _rotationManager, _combat);

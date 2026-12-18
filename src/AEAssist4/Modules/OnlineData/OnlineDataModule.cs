@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
-using AEAssist4.CombatRoutine;
 using AEAssist4.Config;
 using AEAssist4.Framework.MemApi;
 using AEAssist4.Framework.Modules;
@@ -20,19 +19,16 @@ namespace AEAssist4.OnlineData;
 // 在线数据中心页面。同步状态取自后台快照，排序、筛选和本地名称只在列表变化时更新。
 [Module]
 internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeRecorder recorder, IMemApiData gameData,
-    IMemApiDuty duty, Configuration configuration, IDalamudPluginInterface pluginInterface, IClock clock,
-    PvpModeService? pvpMode = null) : IModule
+    Configuration configuration, IDalamudPluginInterface pluginInterface, IClock clock) : IModule
 {
     private const string AeAssistResourcesPageRoot = "https://github.com/AEAssistDev/Resources/blob/main/";
     private readonly OnlineDataListView _aoeActions = new(gameData.GetActionName);
     private readonly OnlineDataListView _tankActions = new(gameData.GetActionName);
     private readonly OnlineDataListView _invincibleStatuses = new(gameData.GetStatusName, showStatuses: true);
     private readonly NoCastingStatusListView _noCastingStatuses = new(gameData.GetStatusName);
-    private readonly OnlineDataListView _pvpStatuses = new(gameData.GetStatusName, showStatuses: true);
     private readonly OnlineDataListView _recordedActions = new(gameData.GetActionName);
     private bool _showTankActions;
-    private int _statusSource;
-    private int _pvpSource;
+    private bool _showNoCastingStatuses;
     private ImmutableHashSet<string>? _shownVfxPaths;
     private string[] _sortedVfxPaths = [];
     private string _vfxFilter = string.Empty;
@@ -47,22 +43,13 @@ internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeReco
 
     public void DrawContent()
     {
-        // PvP 状态与分类数据只在 PvP 模式下作为独立页签出现；PvE 模式保持原来的四个页签。
-        var isPvp = IsPvpMode();
-        string[] labels = isPvp
-            ? [
-                App.Loc("online_data.actions"), // 技能
-                App.Loc("online_data.statuses"), // 状态
-                App.Loc("online_data.damage_vfx"), // 伤害标记
-                App.Loc("online_data.recordings"), // 本地记录
-                App.Loc("online_data.pvp_tab") // PvP 数据
-            ]
-            : [
-                App.Loc("online_data.actions"), // 技能
-                App.Loc("online_data.statuses"), // 状态
-                App.Loc("online_data.damage_vfx"), // 伤害标记
-                App.Loc("online_data.recordings") // 本地记录
-            ];
+        string[] labels =
+        [
+            App.Loc("online_data.actions"), // 技能
+            App.Loc("online_data.statuses"), // 状态
+            App.Loc("online_data.damage_vfx"), // 伤害标记
+            App.Loc("online_data.recordings") // 本地记录
+        ];
         var activeTab = SegmentedTabs.Draw("##online-data-tabs", labels);
         // 切页签时下面的内容淡入并滑到位。
         using var page = UiLayout.PageEnter("##online-data-page", activeTab);
@@ -77,11 +64,8 @@ internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeReco
             case 2:
                 DrawDamageVfx();
                 break;
-            case 3:
-                DrawRecordings();
-                break;
             default:
-                DrawPvpData();
+                DrawRecordings();
                 break;
         }
     }
@@ -100,15 +84,11 @@ internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeReco
 
     private void DrawStatuses()
     {
-        var showNoCasting = _statusSource == 1;
-        showNoCasting = DrawSourcePicker(
-            "##OnlineStatusSource",
-            App.Loc("online_data.invincible_status"), // 无敌状态
-            App.Loc("online_data.no_casting_status"), // 停手状态
-            showNoCasting);
-        _statusSource = showNoCasting ? 1 : 0;
+        var invincible = App.Loc("online_data.invincible_status"); // 无敌状态
+        var noCasting = App.Loc("online_data.no_casting_status"); // 停手状态
+        _showNoCastingStatuses = DrawSourcePicker("##OnlineStatusSource", invincible, noCasting, _showNoCastingStatuses);
 
-        if (_statusSource == 1)
+        if (_showNoCastingStatuses)
         {
             var snapshot = dataCenter.NoCastingStatusSnapshot;
             DrawResourceHeader(AeAssistResourcesPageRoot, OnlineDataCenter.NoCastingStatusFile, snapshot);
@@ -116,80 +96,7 @@ internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeReco
                 _noCastingStatuses.Draw(OnlineDataCenter.NoCastingStatusFile, table);
         }
         else
-        {
             DrawOnlineList(OnlineDataCenter.InvincibleStatusFile, dataCenter.InvincibleStatusSnapshot, _invincibleStatuses);
-        }
-    }
-
-    // PvP 模式判定优先取 PvpModeService（区域切换事件与每帧刷新维护），缺省回退读取工具接口并容错。
-    private bool IsPvpMode()
-    {
-        if (pvpMode is not null)
-            return pvpMode.IsPvpMode;
-        try
-        {
-            return duty.IsPvP();
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-    }
-
-    // PvP 专属数据页：全部 PvP 状态（减伤/护盾/免控/无敌合并）与各分类名单、控制状态。
-    // 内置名单不联网同步：只显示来源标记，不提供 GitHub 链接与刷新按钮。
-    private void DrawPvpData()
-    {
-        UiBanner.Info(App.Loc("online_data.pvp_hint")); // PvP 数据说明
-        UiLayout.Spacer();
-
-        string[] labels =
-        [
-            App.Loc("online_data.pvp_all"), // 全部 PvP 状态
-            App.Loc("online_data.pvp_damage_reduction"), // 减伤
-            App.Loc("online_data.pvp_barrier"), // 护盾
-            App.Loc("online_data.pvp_control_immunity"), // 免控
-            App.Loc("online_data.pvp_invincible"), // 无敌 / 免死
-            App.Loc("online_data.pvp_control_status") // 控制状态
-        ];
-        _pvpSource = DrawSourcePicker("##OnlinePvpSource", labels, Math.Clamp(_pvpSource, 0, labels.Length - 1));
-
-        StatusBadge.Info(App.Loc("online_data.builtin_status")); // 内置名单
-        switch (_pvpSource)
-        {
-            case 1:
-                _pvpStatuses.Draw("BuiltinPvpDamageReduction", dataCenter.PvpDamageReductionStatus);
-                break;
-            case 2:
-                _pvpStatuses.Draw("BuiltinPvpBarrier", dataCenter.PvpBarrierStatus);
-                break;
-            case 3:
-                _pvpStatuses.Draw("BuiltinPvpControlImmunity", dataCenter.PvpControlImmunityStatus);
-                break;
-            case 4:
-                _pvpStatuses.Draw("BuiltinPvpInvincible", dataCenter.PvpInvincibleStatus);
-                break;
-            case 5:
-                _pvpStatuses.Draw("BuiltinPvpControl", dataCenter.PvpControlStatus);
-                break;
-            default:
-                _pvpStatuses.Draw("BuiltinPvpStatus", dataCenter.PvpStatus);
-                break;
-        }
-    }
-
-    private static int DrawSourcePicker(string id, string[] options, int selected)
-    {
-        UiLayout.Width(160, () =>
-        {
-            UiSelect.Combo(id, options[selected], () =>
-            {
-                for (var i = 0; i < options.Length; i++)
-                    if (UiSelect.Selectable(options[i], i == selected))
-                        selected = i;
-            });
-        });
-        return selected;
     }
 
     private static bool DrawSourcePicker(string id, string first, string second, bool useSecond)

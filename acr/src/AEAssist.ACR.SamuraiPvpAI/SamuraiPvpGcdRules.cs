@@ -66,7 +66,7 @@ internal static class SamuraiPvpGcdRules
             return ResolverResult.NoDecision;
         if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoOgiNamikiri, true))
             return ResolverResult.NoDecision;
-        return OgiStrike(in ctx);
+        return OgiStrike(in ctx, fromStun: true);
     }
 
     // 奥义斩浪（16 秒冷却）：29530 需 1.5 秒读条，移动时暂缓；回返斩浪 29531 可立即打出。
@@ -74,10 +74,10 @@ internal static class SamuraiPvpGcdRules
     {
         if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoOgiNamikiri, true))
             return ResolverResult.NoDecision;
-        return OgiStrike(in ctx);
+        return OgiStrike(in ctx, fromStun: false);
     }
 
-    private static ResolverResult OgiStrike(in SamuraiPvpGcdContext ctx)
+    private static ResolverResult OgiStrike(in SamuraiPvpGcdContext ctx, bool fromStun)
     {
         // 奥义斩浪是 8 米扇形 AoE：周围有处于地天的敌方武士时停手，改用单体连击。
         if (ctx.HasNearbyChitenEnemy)
@@ -91,10 +91,14 @@ internal static class SamuraiPvpGcdRules
 
         if (!ReadyEnemy(ctx.Frame, OgiNamikiri, out var resolved))
             return ResolverResult.NoDecision;
-        if (resolved == OgiNamikiriId
-            && (ctx.CastBackoff || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts))
+        if (resolved == OgiNamikiriId)
         {
-            return ResolverResult.NoDecision;
+            if (ctx.CastBackoff || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)
+                return ResolverResult.NoDecision;
+            // 起手前先让刀背击打（oGCD）落下：GCD 先于 oGCD 求值，若不主动让位，奥义斩浪会在同一帧抢在刀背击打前读出。
+            // 刀背击打进入 CD 后，只有目标不在读条且没有出范围趋势时才重新起手，降低 1.5 秒读条被打断的风险。
+            if (!fromStun && (ctx.TargetCasting || ctx.TargetLeavingRange || ctx.StunWillFire))
+                return ResolverResult.NoDecision;
         }
         if (!TargetQuery.CanReach(ctx.Frame, OgiNamikiri.Key, target.ObjectId, distance <= OgiRange))
             return ResolverResult.NoDecision;

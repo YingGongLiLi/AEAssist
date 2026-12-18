@@ -30,6 +30,8 @@ internal static class SamuraiPvpSettings
     public const string AutoGuard = "pvp-auto-guard";
     public const string AutoSelfHeal = "pvp-auto-self-heal";
     public const string AutoHiElixir = "pvp-auto-hi-elixir";
+    /// <summary>自愈血量阈值（默认 90%）：生命低于该值即进入自保链尝试自愈。</summary>
+    public const string SelfHealHpThreshold = "pvp-self-heal-hp-threshold";
     public const string RoleActionContainer = "pvp-role-action-container";
     public const string AutoTarget = "pvp-auto-target";
     public const string TargetPriority = "pvp-target-priority";
@@ -154,7 +156,7 @@ internal static class SamuraiPvpSettings
                 AutoSoten,
                 "ai.sam.pvp.auto_soten",
                 "ai.sam.pvp.short.auto_soten",
-                defaultValue: true,
+                defaultValue: false,
                 sectionKey: "ai.sam.pvp.section.rotation",
                 descriptionKey: "ai.sam.pvp.auto_soten_hint",
                 includeInOverlay: true)
@@ -214,6 +216,20 @@ internal static class SamuraiPvpSettings
                 includeInOverlay: true)
             .AddControl(
                 new UiControl(
+                    SelfHealHpThreshold,
+                    "ai.sam.pvp.self_heal_hp_percent",
+                    UiControlKind.Integer,
+                    SettingValue.FromInt64(90),
+                    Minimum: 40,
+                    Maximum: 95,
+                    Step: 1)
+                {
+                    SectionKey = "ai.sam.pvp.section.defense",
+                    DescriptionKey = "ai.sam.pvp.self_heal_hp_percent_hint",
+                    HostPageKey = HostPageKeys.PvpCommonSkills,
+                })
+            .AddControl(
+                new UiControl(
                     AutoHiElixir,
                     "ai.sam.pvp.auto_hi_elixir",
                     UiControlKind.Toggle,
@@ -269,6 +285,14 @@ internal static class SamuraiPvpSettings
                 defaultValue: true,
                 sectionKey: "ai.sam.pvp.section.role",
                 descriptionKey: "ai.sam.pvp.role_action_container_hint")
+            .AddChangelog(
+                "1.0.21",
+                "2026-12-18",
+                "ai.sam.pvp.changelog.1_0_21.title",
+                "ai.sam.pvp.changelog.1_0_21.selfsave",
+                "ai.sam.pvp.changelog.1_0_21.soten",
+                "ai.sam.pvp.changelog.1_0_21.role",
+                "ai.sam.pvp.changelog.1_0_21.recap")
             .AddChangelog(
                 "1.0.20",
                 "2026-12-18",

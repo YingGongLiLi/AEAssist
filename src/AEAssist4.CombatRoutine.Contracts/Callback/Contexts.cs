@@ -267,6 +267,9 @@ public delegate NamedCommandResult NamedCommandCallback(ICombatFrame frame, INam
 public delegate void LifecycleNoticeCallback(ILifecycleContext context);
 /// <summary>每帧更新回调的固定签名：只在已发布帧上调用，采样不连贯的帧宿主整体跳过、回调不执行。</summary>
 public delegate void LifecycleUpdateCallback(ICombatFrame frame, ILifecycleContext context);
+
+/// <summary>ACR 侧生成复盘文本（如 PvP 战斗复盘）；宿主在总览复制按钮处调用。</summary>
+public delegate string RecapMarkdownCallback();
 /// <summary>执行事件的固定回调签名。</summary>
 public delegate void ExecutionEventCallback(ExecutionEvent executionEvent, ICombatFrame frame, IExecutionEventContext context);
 

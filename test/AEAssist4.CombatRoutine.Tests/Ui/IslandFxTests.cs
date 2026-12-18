@@ -287,6 +287,22 @@ public sealed class IslandFxTests
         Assert.True(running.TailFraction > stopped.TailFraction);
     }
 
+    // PvP 战斗中环绕光加速制造紧张感；PvE 与脱战保持原速，不影响既有视觉节奏。
+    [Fact]
+    public void PvpCombatOrbitSpinsFasterWithoutChangingOtherStates()
+    {
+        var normal = StatusCapsule.OrbitFor(CombatControlState.Running);
+        var intense = StatusCapsule.OrbitFor(CombatControlState.Running, intense: true);
+        Assert.True(intense.PeriodSeconds < normal.PeriodSeconds);
+        Assert.Equal(normal.TailFraction, intense.TailFraction);
+        Assert.Equal(normal.Comets, intense.Comets);
+        Assert.Equal(normal.Intensity, intense.Intensity);
+
+        var normalWithCharge = StatusCapsule.OrbitFor(CombatControlState.Running, 0.5f);
+        var intenseWithCharge = StatusCapsule.OrbitFor(CombatControlState.Running, 0.5f, intense: true);
+        Assert.True(intenseWithCharge.PeriodSeconds < normalWithCharge.PeriodSeconds);
+    }
+
     // 运行与暂停的外圈跑马灯同步当前 ACR 主题色（切换主题色即刻更新），停止状态保持中性灰不变。
     [Fact]
     public void CapsuleOrbitColorFollowsAcrAccentExceptWhenStopped()

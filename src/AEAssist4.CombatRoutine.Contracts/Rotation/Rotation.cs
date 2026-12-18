@@ -15,6 +15,7 @@ public sealed class Rotation
     private LifecycleNoticeCallback? _onEnter;
     private LifecycleNoticeCallback? _onExit;
     private LifecycleUpdateCallback? _onUpdate;
+    private RecapMarkdownCallback? _recapMarkdown;
     private ExecutionEventCallback? _events;
     private AoeTargetingCallback? _aoeTargeting;
     private MitigationCallback? _mitigation;
@@ -113,6 +114,8 @@ public sealed class Rotation
     public Rotation OnExit(LifecycleNoticeCallback callback) { SetOnce(ref _onExit, callback, nameof(OnExit)); return this; }
     /// <summary>设置每帧回调：只在启用、未暂停、未停止且本帧已发布时调用。</summary>
     public Rotation OnUpdate(LifecycleUpdateCallback callback) { SetOnce(ref _onUpdate, callback, nameof(OnUpdate)); return this; }
+    /// <summary>设置复盘文本回调：ACR 自己记录事件并生成 Markdown，宿主只负责复制到剪贴板。</summary>
+    public Rotation RecapMarkdown(RecapMarkdownCallback callback) { SetOnce(ref _recapMarkdown, callback, nameof(RecapMarkdown)); return this; }
     /// <summary>设置执行事件回调。</summary>
     public Rotation Events(ExecutionEventCallback callback) { SetOnce(ref _events, callback, nameof(Events)); return this; }
     /// <summary>声明只读AoE目标评估；宿主在副本战斗中按需调用，不支持时沿用通用优先级。</summary>
@@ -183,7 +186,7 @@ public sealed class Rotation
             throw new InvalidOperationException("Invalid standalone panel declaration.");
         var facts = Array.AsReadOnly((_facts ?? []).ToArray());
         _frozen = true;
-        return new(resolvers, new Dictionary<string, ResolverCallback>(_resolverHandlers, StringComparer.Ordinal), _ui, plans, Array.AsReadOnly(commands), new Dictionary<string, NamedCommandCallback>(_commandHandlers, StringComparer.Ordinal), _onEnter, _onExit, _onUpdate, _events, _dispose, _catalog ?? Contracts.ActionCatalog.Empty, customTabs, facts)
+        return new(resolvers, new Dictionary<string, ResolverCallback>(_resolverHandlers, StringComparer.Ordinal), _ui, plans, Array.AsReadOnly(commands), new Dictionary<string, NamedCommandCallback>(_commandHandlers, StringComparer.Ordinal), _onEnter, _onExit, _onUpdate, _events, _dispose, _catalog ?? Contracts.ActionCatalog.Empty, customTabs, facts, _recapMarkdown)
         {
             AoeTargeting = _aoeTargeting,
             Mitigation = _mitigation,
@@ -320,7 +323,7 @@ public sealed class Rotation
 }
 
 /// <summary>冻结后的循环定义快照，宿主按此派发与清理。</summary>
-public sealed class FrozenRotation(IReadOnlyList<ResolverRegistration> resolvers, Dictionary<string, ResolverCallback> resolverHandlers, RotationUi? ui, IReadOnlyList<PlanDefinition> plans, IReadOnlyList<Command> commands, Dictionary<string, NamedCommandCallback> commandHandlers, LifecycleNoticeCallback? onEnter, LifecycleNoticeCallback? onExit, LifecycleUpdateCallback? onUpdate, ExecutionEventCallback? events, Action? dispose, ActionCatalog catalog, IReadOnlyList<ICustomUiTab> customUiTabs, IReadOnlyList<RotationFactDeclaration> facts)
+public sealed class FrozenRotation(IReadOnlyList<ResolverRegistration> resolvers, Dictionary<string, ResolverCallback> resolverHandlers, RotationUi? ui, IReadOnlyList<PlanDefinition> plans, IReadOnlyList<Command> commands, Dictionary<string, NamedCommandCallback> commandHandlers, LifecycleNoticeCallback? onEnter, LifecycleNoticeCallback? onExit, LifecycleUpdateCallback? onUpdate, ExecutionEventCallback? events, Action? dispose, ActionCatalog catalog, IReadOnlyList<ICustomUiTab> customUiTabs, IReadOnlyList<RotationFactDeclaration> facts, RecapMarkdownCallback? recapMarkdown = null)
 {
     public IReadOnlyList<ResolverRegistration> Resolvers { get; } = resolvers;
     /// <summary>resolver key → handler 映射；宿主按 key 查表派发。</summary>
@@ -350,12 +353,14 @@ public sealed class FrozenRotation(IReadOnlyList<ResolverRegistration> resolvers
     public IReadOnlyList<IAcrStandalonePanel> StandalonePanels { get; internal set; } = [];
     /// <summary>声明的命名事实；可能为空。</summary>
     public IReadOnlyList<RotationFactDeclaration> Facts { get; } = facts;
+    /// <summary>ACR 提供的复盘文本生成器；未声明时为 null。</summary>
+    public RecapMarkdownCallback? RecapMarkdown { get; private set; } = recapMarkdown;
     public void ClearDelegates()
     {
         // 清空全部委托根，确保 collectible ALC 可回收。resolver/command handler 表、plan callback 与 custom UI tab 一并清。
         ResolverHandlers.Clear(); CommandHandlers.Clear();
         foreach (var plan in Plans) plan.ClearCallback();
-        Enter = null; Exit = null; Update = null; Events = null; AoeTargeting = null; Mitigation = null; TankBusterMitigation = null; Dispose = null;
+        Enter = null; Exit = null; Update = null; Events = null; AoeTargeting = null; Mitigation = null; TankBusterMitigation = null; Dispose = null; RecapMarkdown = null;
         CustomUiTabs = [];
         StandalonePanels = [];
     }}

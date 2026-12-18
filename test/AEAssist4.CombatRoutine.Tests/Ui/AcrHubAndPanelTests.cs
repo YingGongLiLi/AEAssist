@@ -187,6 +187,27 @@ public sealed class AcrHubAndPanelTests
     }
 
     [Fact]
+    public void PvpRecapPageAppearsOnlyWhenDeclared()
+    {
+        StandalonePanelDescriptor[] descriptors =
+        [
+            new("debug", "title.debug", DefaultOpen: true, DefaultPoppedOut: false),
+        ];
+        var layout = OverlayLayoutReconcile.Apply(null, [], new(new(new("pkg"), new("rot"))), descriptors);
+
+        var withRecap = AcrHubWindow.BuildNavigationEntries(
+            descriptors, [], layout, key => key,
+            pvpPages: new AcrHubWindow.PvpHubPages(true, true, true, Recap: true));
+        Assert.Equal($"pvp:{AcrHubWindow.PvpRecapPageKey}", withRecap[5].Key);
+        Assert.Equal(AcrHubWindow.PvpRecapPageKey, withRecap[5].PvpPageKey);
+
+        var withoutRecap = AcrHubWindow.BuildNavigationEntries(
+            descriptors, [], layout, key => key,
+            pvpPages: new AcrHubWindow.PvpHubPages(true, true, true));
+        Assert.DoesNotContain(withoutRecap, e => e.PvpPageKey == AcrHubWindow.PvpRecapPageKey);
+    }
+
+    [Fact]
     public void AcrHubDragPayloadEncodesPaneScopeAndRejectsCrossPaneDrops()
     {
         Span<byte> buffer = stackalloc byte[64];

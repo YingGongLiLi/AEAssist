@@ -506,11 +506,10 @@ internal static class SamuraiPvpTargeting
     public static int SelfSavePhaseOf(ICombatFrame frame)
     {
         var now = frame.Header.SampledAtMs;
-        if (LastActionOccurredAtMs(frame, SamuraiPvpActions.Leaping.Key, SelfSaveTotalMs) is not { } leapingAt)
-            return SelfSavePhaseNone;
+        // 自保链是全局链路，不再要求最近放过斩铁剑。
         var guardSince = LastActionOccurredAtMs(frame, SamuraiPvpActions.Guard.Key, SelfSaveTotalMs)
             ?? LastActionOccurredAtMs(frame, SamuraiPvpActions.GuardAlt.Key, SelfSaveTotalMs);
-        if (guardSince is { } guardAt && guardAt >= leapingAt)
+        if (guardSince is { } guardAt)
         {
             var purifyAt = LastActionOccurredAtMs(frame, SamuraiPvpActions.Purify.Key, SelfSaveTotalMs);
             if (purifyAt is not { } purifyUsed || purifyUsed < guardAt)
@@ -580,7 +579,7 @@ internal static class SamuraiPvpTargeting
     /// 带有免死/无敌/保护的目标不会被选作主目标，刚挂上不足 0.4 秒的崩破不交刀。
     /// </summary>
     public static (EntitySnapshot Target, int KillCount, bool FinisherKill, int TargetHpPercent, int CutPercent)?
-        SelectLeapingTarget(ICombatFrame frame)
+        SelectLeapingTarget(ICombatFrame frame, bool allowSmiteFinisher = true)
     {
         EntitySnapshot? best = null;
         var bestKills = 0;
@@ -615,7 +614,7 @@ internal static class SamuraiPvpTargeting
 
             var centerKill = SamuraiPvpMitigation.EstimatedKill(entity, scan);
             var kills = CountSplashKills(frame, entity);
-            var finisherKill = !centerKill && CanFinishWithSmite(frame, entity, scan);
+            var finisherKill = allowSmiteFinisher && !centerKill && CanFinishWithSmite(frame, entity, scan);
             if (finisherKill)
                 kills++;
             var hpPercent = FrameQuery.HpPercent(entity) ?? 101;

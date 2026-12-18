@@ -19,6 +19,8 @@ internal sealed class SamuraiPvpPolicy
     // 地天蓄势停手：一次窗口最长 1.5 秒（地天反击挂崩破 + 等崩破过最小龄），避免永久停手；
     // 释放斩铁剑或窗口到点后重新计时，需重新满足"地天 + 崩破"才再次蓄势。
     private const long ChitenHoldMaxMs = 1_500;
+    // 斩铁剑还有约 4 秒转好才进入地天蓄势窗口；转好立刻斩，超过 4 秒则正常输出不空等。
+    private const long ChitenHoldApproachMs = 4_000;
     // 读条被打断后的退避窗口：宿主仅静默 500ms（CastSettleHoldMs），比 1.32/1.5 秒读条短，
     // 旧逻辑取消后下一帧就换目标重读，形成"起手-打断-起手"连环。退避 1.2 秒再重新起手。
     private const long CastInterruptBackoffMs = 1_200;
@@ -26,6 +28,8 @@ internal sealed class SamuraiPvpPolicy
     private const long CastInterruptObserveMs = 150;
 
     private readonly IGameLogHost? _log;
+    private readonly SamuraiPvpRecap? _recap;
+    private readonly SamuraiPvpSpatialTracker _spatial = new();
     private bool _leapingLbPaused;
     private long _lastLeapingAtMs = long.MinValue;
     private ulong _lastStunTargetObjectId;
@@ -42,11 +46,23 @@ internal sealed class SamuraiPvpPolicy
     private uint _trackedCastActionId;
     private long _trackedCastStartMs = long.MinValue;
     private long _castBackoffUntilMs = long.MinValue;
+    private ulong _trackedTargetObjectId;
+    private float _lastTargetDistance = float.MaxValue;
+    private long _lastTargetAtMs = long.MinValue;
+    private long _lastTargetLeavingEvaluatedAtMs = long.MinValue;
+    private bool _lastTargetLeaving;
 
-    public SamuraiPvpPolicy(IGameLogHost? log = null)
+    public SamuraiPvpPolicy(IGameLogHost? log = null, SamuraiPvpRecap? recap = null)
     {
         _log = log;
+        _recap = recap;
     }
+
+    /// <summary>生成给 AI 的 PvP 复盘文本（由 ACR 侧自己记录）。</summary>
+    public string BuildRecapMarkdown() => _recap?.BuildMarkdown() ?? string.Empty;
+
+    private void Record(ICombatFrame frame, ResolverLane lane, string? ruleId, in ResolverResult result)
+        => _recap?.Observe(frame, lane, ruleId, in result);
 
     /// <summary>热键切换的自动斩铁剑暂停状态。</summary>
     public bool IsLeapingLbPaused => _leapingLbPaused;
@@ -74,6 +90,13 @@ internal sealed class SamuraiPvpPolicy
         _trackedCastActionId = 0;
         _trackedCastStartMs = long.MinValue;
         _castBackoffUntilMs = long.MinValue;
+        _trackedTargetObjectId = 0;
+        _lastTargetDistance = float.MaxValue;
+        _lastTargetAtMs = long.MinValue;
+        _lastTargetLeavingEvaluatedAtMs = long.MinValue;
+        _lastTargetLeaving = false;
+        _spatial.Reset();
+        _recap?.Reset();
     }
 
     /// <summary>翻转自动斩铁剑暂停状态（热键命令调用）。</summary>
@@ -140,7 +163,10 @@ internal sealed class SamuraiPvpPolicy
         {
             var leaping = EvaluateLeapingPriority(frame, context, out matchedRuleId);
             if (leaping.Outcome == ResolverOutcome.Execute)
+            {
+                Record(frame, ResolverLane.Gcd, matchedRuleId, in leaping);
                 return leaping;
+            }
         }
 
         // 自保优先：自保链（斩后自保链/净化/圣灵药/自愈/防御）任一技能要出手时，
@@ -186,10 +212,20 @@ internal sealed class SamuraiPvpPolicy
             targetStunnedByUs: stunnedByUs,
             hasNearbyChitenEnemy: SamuraiPvpTargeting.HasNearbyChitenEnemy(
                 frame, SamuraiPvpTargeting.ChitenAoeAvoidRange),
-            castBackoff: frame.Header.SampledAtMs < _castBackoffUntilMs);
+            castBackoff: frame.Header.SampledAtMs < _castBackoffUntilMs,
+            targetCasting: target is { } castingTarget && SamuraiPvpTargeting.IsCasting(castingTarget),
+            targetLeavingRange: TrackTargetLeaving(frame, target, distance),
+            // 刀背击打由 oGCD 通道施放；GCD 先求值，这里要判断它本帧会不会真的落下，才能让奥义斩浪先腾位。
+            stunWillFire: target is { } stunTarget
+                && distance is { } stunDistance
+                && stunDistance <= SamuraiPvpTargeting.StunRange
+                && FrameQuery.ActionReadyForExplicitTarget(frame, Stun.Key)
+                && !SamuraiPvpTargeting.HasStatus(frame, stunTarget.ObjectId, StaggerStatusId)
+                && !stunnedByUs);
 
         var gcdResult = SamuraiPvpGcdRules.Evaluate(in ctx, out matchedRuleId);
         DiagnoseChiten(frame, matchedRuleId, in gcdResult);
+        Record(frame, ResolverLane.Gcd, matchedRuleId, in gcdResult);
         return gcdResult;
     }
 
@@ -206,7 +242,11 @@ internal sealed class SamuraiPvpPolicy
 
         // 非战斗时只维持自动冲刺，不更新掉血采样（避免脱战治疗/区域切换被算成"骤降"）。
         if (!SamuraiPvpTargeting.InPvpCombat(frame))
-            return SamuraiPvpOgcdRules.EvaluateSprintOnly(frame, context, out matchedRuleId);
+        {
+            var sprintOnly = SamuraiPvpOgcdRules.EvaluateSprintOnly(frame, context, out matchedRuleId);
+            Record(frame, ResolverLane.Ogcd, matchedRuleId, in sprintOnly);
+            return sprintOnly;
+        }
 
         var target = SamuraiPvpTargeting.SelectPrimaryTarget(frame, SamuraiPvpTargeting.SotenRange);
         var distance = target is { } targetEntity
@@ -249,7 +289,17 @@ internal sealed class SamuraiPvpPolicy
             smiteTarget: smite?.Target,
             smiteDistance: smite?.Distance,
             hasPurifyableDebuff: SamuraiPvpTargeting.HasPurifyableDebuff(frame),
-            useRoleActionContainer: SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.RoleActionContainer, true));
+            useRoleActionContainer: SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.RoleActionContainer, true),
+            movement: _spatial.Update(frame).Movement,
+            nearbyAllies: _spatial.Snapshot.NearbyAllies,
+            enemiesAhead: _spatial.Snapshot.EnemiesAhead,
+            roleSelection: SamuraiPvpTargeting.RoleSelectionStatus(frame),
+            comboStage: SamuraiPvpTargeting.ComboStage(frame),
+            targetCasting: target is { } castingTarget && SamuraiPvpTargeting.IsCasting(castingTarget),
+            targetLeavingRange: TrackTargetLeaving(frame, target, distance),
+            stunReady: FrameQuery.ActionReadyForExplicitTarget(frame, Stun.Key),
+            guardRemainingMs: SamuraiPvpTargeting.TryGetSelfStatusRemainingMs(
+                frame, SamuraiPvpActions.GuardStatusId, out var guardRemaining) ? guardRemaining : 0);
 
         var result = SamuraiPvpOgcdRules.Evaluate(in ctx, out matchedRuleId);
         if (result.Outcome == ResolverOutcome.Execute && matchedRuleId is not null)
@@ -267,6 +317,7 @@ internal sealed class SamuraiPvpPolicy
         DiagnoseChiten(frame, matchedRuleId, in result);
         DiagnoseLeaping(frame, in ctx, matchedRuleId, in result);
         DiagnoseDefense(frame, in ctx, matchedRuleId, in result);
+        Record(frame, ResolverLane.Ogcd, matchedRuleId, in result);
         return result;
     }
 
@@ -292,6 +343,37 @@ internal sealed class SamuraiPvpPolicy
         _lastHpAtMs = now;
         _lastHpDropPercent = drop;
         return drop;
+    }
+
+    // 主目标是否在脱离奥义斩浪射程：短暂窗口内距离持续变大即视为"出范围趋势"，暂缓起手读条。
+    private bool TrackTargetLeaving(ICombatFrame frame, EntitySnapshot? target, float? distance)
+    {
+        var now = frame.Header.SampledAtMs;
+        if (_lastTargetLeavingEvaluatedAtMs == now)
+            return _lastTargetLeaving;
+        var leaving = false;
+        if (target is not { } entity || distance is not { } current)
+        {
+            _trackedTargetObjectId = 0;
+            _lastTargetDistance = float.MaxValue;
+            _lastTargetAtMs = long.MinValue;
+        }
+        else if (_trackedTargetObjectId != entity.ObjectId || _lastTargetAtMs == long.MinValue)
+        {
+            _trackedTargetObjectId = entity.ObjectId;
+            _lastTargetDistance = current;
+            _lastTargetAtMs = now;
+        }
+        else
+        {
+            var elapsed = now - _lastTargetAtMs;
+            leaving = elapsed is > 0 and <= 900 && current > _lastTargetDistance + 0.5f;
+            _lastTargetDistance = current;
+            _lastTargetAtMs = now;
+        }
+        _lastTargetLeavingEvaluatedAtMs = now;
+        _lastTargetLeaving = leaving;
+        return leaving;
     }
 
     // 自保链让路判定（GCD 通道）：用与 oGCD 蓄势链完全相同的自保规则口径评估，命中即说明本帧 oGCD 通道会交出自保技能。
@@ -372,8 +454,14 @@ internal sealed class SamuraiPvpPolicy
         // 斩铁剑关闭/暂停时停手没有意义；斩铁剑未就绪（槽未满/不可用）也不停，避免空等。
         if (!SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.AutoLeapingLb, true)
             || _leapingLbPaused
-            || SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingPause, false)
-            || !ReadyEnemy(frame, Leaping, out _))
+            || SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingPause, false))
+        {
+            _chitenHoldStartMs = long.MinValue;
+            return false;
+        }
+        // 斩铁剑已经转好时不蓄势：按用户口径"好了就放"。只有还有约 4 秒才转好，才停手等地天继续挂崩破。
+        var leapingCooldownMs = Math.Max(0, FrameQuery.Action(frame, Leaping.Key)?.CooldownRemainingMs ?? 0);
+        if (leapingCooldownMs <= 0 || leapingCooldownMs > ChitenHoldApproachMs)
         {
             _chitenHoldStartMs = long.MinValue;
             return false;
@@ -589,7 +677,9 @@ internal sealed class SamuraiPvpPolicy
         {
             return ResolverResult.NoDecision;
         }
-        return SamuraiPvpOgcdRules.EvaluateSprintOnly(frame, context, out matchedRuleId);
+        var pull = SamuraiPvpOgcdRules.EvaluateSprintOnly(frame, context, out matchedRuleId);
+        Record(frame, ResolverLane.Pull, matchedRuleId, in pull);
+        return pull;
     }
 
     /// <summary>防御状态或军用圣灵药读条期间暂停所有输出，避免发动其它技能解除防御/打断读条。</summary>

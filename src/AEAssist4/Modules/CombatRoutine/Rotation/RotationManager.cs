@@ -498,6 +498,7 @@ public sealed class RotationManager : IDisposable
         CallbackId? exit = rotation.Exit is null ? null : _registry.Register(sessionKey, PackageCallbackKind.Exit, rotation.Exit);
         CallbackId? update = rotation.Update is null ? null : _registry.Register(sessionKey, PackageCallbackKind.Update, rotation.Update);
         CallbackId? executionEvent = rotation.Events is null ? null : _registry.Register(sessionKey, PackageCallbackKind.ExecutionEvent, rotation.Events);
+        CallbackId? recapMarkdown = rotation.RecapMarkdown is null ? null : _registry.Register(sessionKey, PackageCallbackKind.RecapMarkdown, rotation.RecapMarkdown);
         CallbackId? targeting = rotation.AoeTargeting is null ? null : _registry.Register(sessionKey, PackageCallbackKind.AoeTargeting, rotation.AoeTargeting);
         CallbackId? mitigation = rotation.Mitigation is null ? null : _registry.Register(sessionKey, PackageCallbackKind.Mitigation, rotation.Mitigation);
         CallbackId? tankBusterMitigation = rotation.TankBusterMitigation is null ? null
@@ -525,7 +526,8 @@ public sealed class RotationManager : IDisposable
             standalonePanelCallbacks![panel.PanelKey] = _registry.Register(sessionKey, PackageCallbackKind.StandalonePanel, draw);
         }
         return new PackageCallbackMap { Resolvers = resolvers, Commands = commands, Plans = plans, Enter = enter, Exit = exit, Update = update,
-            ExecutionEvent = executionEvent, AoeTargeting = targeting, Mitigation = mitigation, TankBusterMitigation = tankBusterMitigation,
+            ExecutionEvent = executionEvent, RecapMarkdown = recapMarkdown,
+            AoeTargeting = targeting, Mitigation = mitigation, TankBusterMitigation = tankBusterMitigation,
             IncludePartyTankBusterTargets = rotation.IncludePartyTankBusterTargets,
             CustomUiTabKeys = customUiTabKeys, CustomUiTabs = customUiTabs,
             StandalonePanels = standalonePanels, StandalonePanelCallbacks = standalonePanelCallbacks };

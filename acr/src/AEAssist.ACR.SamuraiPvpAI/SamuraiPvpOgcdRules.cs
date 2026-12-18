@@ -33,7 +33,8 @@ internal static class SamuraiPvpOgcdRules
     private const int GuardCrowdHpPercent = 70;
     private const int GuardBurstHpPercent = 75;
     private const int GuardBurstDropPercent = 15;
-    private const int SelfHealHpPercent = 75;
+    // 自愈阈值来自 ACR 概览设置（默认 90%）：这里只是读不到设置时的兜底值。
+    private const int SelfHealHpPercent = 90;
     // 骤降自愈：短时间掉血 ≥15% 且生命 ≤85% 时不等常规 75% 阈值立即自愈，避免被一轮爆发直接带走。
     private const int SelfHealBurstHpPercent = 85;
     private const int SelfHealBurstDropPercent = 15;
@@ -42,17 +43,22 @@ internal static class SamuraiPvpOgcdRules
     // 自愈（29711）每次消耗 2000 MP：蓝够时继续自愈，蓝不够（或自愈不可用）才读条军用圣灵药回满。
     private const uint SelfHealMpCost = 2_000;
 
-    // 自保链（斩后自保链 / 净化 / 净化备用明镜 / 圣灵药 / 自愈 / 防御）：oGCD 蓄势链与 GCD 让路判定共用同一组规则，
+    // 自保链（全局自保续链 / 净化 / 净化备用明镜 / 圣灵药 / 自愈 / 防御）：任何职能、任何时刻都持续评估，
+    // 不绑定斩铁剑或某一种输出模式。oGCD 蓄势链与 GCD 让路判定共用同一组规则，
     // 保证两边口径一致——任一条命中即视为自保技能要出手，蓄势窗口撤销、GCD 让出本帧。
-    private static readonly PriorityRule<SamuraiPvpOgcdContext>[] SelfSaveRules =
+    private static readonly PriorityRule<SamuraiPvpOgcdContext>[] SelfSaveCoreRules =
     [
-        new(RuleSelfSave, EvaluateSelfSave),
         new(RulePurify, EvaluatePurify),
         new(RulePurifyMeikyo, EvaluatePurifyMeikyo),
         new(RuleHiElixir, EvaluateHiElixir),
         new(RuleSelfHeal, EvaluateSelfHeal),
         new(RuleGuard, EvaluateGuard),
+        // 续链放最后：防御/自愈等直接触发的技能先出手；防御结束后才由它接净化与明镜免控。
+        new(RuleSelfSave, EvaluateSelfSave),
     ];
+
+    // 共同技能中的冲刺也属于自保链，但战斗中不能抢占输出/保命队列：放在完整规则链末位（RuleSprint），
+    // 脱战赶路则由 EvaluateSprintOnly 单独放行，避免"任何时候别忘了放"变成"永远抢先放"。
 
     // 地天蓄势停手期间的限制链：只保留斩铁剑与保命相关能力技，避免残心/早天等输出技占用动画锁与插槽
     // 而把斩铁剑挤回排队窗口；冲刺/敏捷也不补（补放会解除冲刺状态）。
@@ -60,7 +66,7 @@ internal static class SamuraiPvpOgcdRules
     private static readonly PriorityRule<SamuraiPvpOgcdContext>[] HoldRules =
     [
         new(RuleLeapingLb, EvaluateLeapingLb),
-        .. SelfSaveRules,
+        .. SelfSaveCoreRules,
         new(RuleSmite, EvaluateSmite),
     ];
 
@@ -72,7 +78,7 @@ internal static class SamuraiPvpOgcdRules
         // 斩后自保链排在净化之前：斩铁剑落地在敌阵里时先保命，再考虑其它能力技。
         // 先回复再评估防御：自愈是瞬发短复唱，防御是 4 秒 99% 减伤且期间暂停所有动作；
         // 若防御排在前面，只要周围 ≥2 人且血量 ≤60% 就永远先开防御，自愈一次都轮不到。
-        .. SelfSaveRules,
+        .. SelfSaveCoreRules,
         new(RuleSmite, EvaluateSmite),
         new(RuleZanshin, EvaluateZanshin),
         new(RuleStun, EvaluateStun),
@@ -95,8 +101,43 @@ internal static class SamuraiPvpOgcdRules
         out ResolverResult result,
         out string? matchedRuleId)
     {
-        result = PriorityChain.Evaluate(SelfSaveRules, in ctx, out matchedRuleId);
+        result = PriorityChain.Evaluate(SelfSaveCoreRules, in ctx, out matchedRuleId);
         return result.Outcome == ResolverOutcome.Execute;
+    }
+
+    // 地天与斩铁剑的对轴窗口：斩铁剑就绪或约 4 秒内转好时才开地天（地天持续时间正好覆盖到斩铁剑转好）；
+    // 斩铁剑还早时不空放地天，留到下一波。浴血模式周围 >3 人进场是例外，直接开地天反击。
+    private const long ChitenLeapingLeadMs = 4_000;
+
+    // 职能判定：优先读游戏内 4486/4487/4488 标记；读不到时退回 ACR 概览的显式下拉（自动模式返回 auto）。
+    private static string ResolveRoleKey(in SamuraiPvpOgcdContext ctx)
+    {
+        if (ctx.RoleSelection != 0)
+        {
+            return ctx.RoleSelection switch
+            {
+                RoleSmiteSelectedStatusId => SamuraiPvpSettings.RoleActionSmite,
+                RoleSprintSelectedStatusId => SamuraiPvpSettings.RoleActionSwift,
+                RoleBloodbathSelectedStatusId => SamuraiPvpSettings.RoleActionBloodbath,
+                _ => SamuraiPvpSettings.RoleActionAuto,
+            };
+        }
+        return SettingQuery.ReadOptionOrDefault(
+            ctx.Context, SamuraiPvpSettings.RoleActionMode, SamuraiPvpSettings.RoleActionAuto);
+    }
+
+    private static bool RoleIs(in SamuraiPvpOgcdContext ctx, uint statusId, string settingRole) =>
+        ctx.RoleSelection != 0
+            ? ctx.RoleSelection == statusId
+            : string.Equals(ResolveRoleKey(in ctx), settingRole, StringComparison.Ordinal);
+
+    // 斩铁剑是否已就绪或进入约 4 秒的地天对轴窗口。
+    private static bool LeapingReadyOrDueSoon(ICombatFrame frame)
+    {
+        if (Ready(frame, Leaping, out _))
+            return true;
+        var state = FrameQuery.Action(frame, Leaping.Key);
+        return state?.CooldownRemainingMs is > 0 and <= ChitenLeapingLeadMs;
     }
 
     // 1. 自动净化（29056）：自身带有可解除异常状态（眩晕/加重/止步/沉默/睡眠/冻结/自然的奇迹）时立刻解控。
@@ -150,7 +191,7 @@ internal static class SamuraiPvpOgcdRules
             : ResolverResult.NoDecision;
     }
 
-    // 3. 自动自愈（29711）：生命不高于 75% 时使用对战专用回复动作（瞬发、10 秒复唱、耗 2000 MP）；
+    // 3. 自动自愈（29711）：生命不高于概览设置的阈值（默认 90%）时使用对战专用回复动作（瞬发、10 秒复唱、耗 2000 MP）；
     //    短时间掉血 ≥15% 且生命 ≤85% 的骤降场景同样立即触发，不等常规阈值。
     private static ResolverResult EvaluateSelfHeal(in SamuraiPvpOgcdContext ctx)
     {
@@ -158,8 +199,12 @@ internal static class SamuraiPvpOgcdRules
             return ResolverResult.NoDecision;
         if (ctx.HpPercent is not { } hp)
             return ResolverResult.NoDecision;
+        var threshold = Math.Clamp(
+            (int)SettingQuery.ReadIntOrDefault(ctx.Context, SamuraiPvpSettings.SelfHealHpThreshold, SelfHealHpPercent),
+            40,
+            95);
         var burst = hp <= SelfHealBurstHpPercent && ctx.RecentHpDropPercent >= SelfHealBurstDropPercent;
-        if (hp > SelfHealHpPercent && !burst)
+        if (hp > threshold && !burst)
             return ResolverResult.NoDecision;
         return ReadySelf(ctx.Frame, SelfHeal)
             ? OgcdSelfIdle(SelfHeal)
@@ -199,12 +244,28 @@ internal static class SamuraiPvpOgcdRules
             return ResolverResult.NoDecision;
         if (!ReadyEnemy(ctx.Frame, Leaping, out _))
             return ResolverResult.NoDecision;
-        if (SelectLeapingTarget(ctx.Frame) is not { } selected)
+        // 各职能改变斩铁剑门槛（崩破硬门槛始终由 SelectLeapingTarget 保证）：
+        // 猛击：按设置阈值，且把「斩完剩一口气、猛击能补掉」的目标计入可杀数（估算已考虑减伤/护盾）；
+        // 敏捷：只要有一个能被这一刀直接斩杀的目标就马上斩（不算猛击补刀）；
+        // 浴血：正常抬高预期阈值（等更多人上当吃崩破）；血线快速掉到 ≤50% 时只要有带崩破的目标就斩。
+        var roleKey = ResolveRoleKey(in ctx);
+        var allowSmiteFinisher = roleKey is not (SamuraiPvpSettings.RoleActionSwift or SamuraiPvpSettings.RoleActionBloodbath);
+        if (SelectLeapingTarget(ctx.Frame, allowSmiteFinisher) is not { } selected)
             return ResolverResult.NoDecision;
         // 斩铁剑 5 米溅射会波及主目标旁边的敌人：若旁边有处于地天的敌方武士，这一刀不打。
         if (HasChitenEnemyInLeapingSplash(ctx.Frame, selected.Target))
             return ResolverResult.NoDecision;
-        if (selected.KillCount < ctx.LeapingKillCount)
+        var requiredKills = ctx.LeapingKillCount;
+        if (roleKey == SamuraiPvpSettings.RoleActionSwift)
+        {
+            requiredKills = 1;
+        }
+        else if (roleKey == SamuraiPvpSettings.RoleActionBloodbath)
+        {
+            var bloodbathEmergency = ctx.HpPercent is <= 50 && ctx.RecentHpDropPercent >= 15;
+            requiredKills = bloodbathEmergency ? 0 : Math.Max(2, ctx.LeapingKillCount + 1);
+        }
+        if (selected.KillCount < requiredKills)
             return ResolverResult.NoDecision;
 
         var lockoutMs = ctx.LeapingSafetyStop ? LeapingSafetyLockoutMs : LeapingMinIntervalMs;
@@ -221,15 +282,17 @@ internal static class SamuraiPvpOgcdRules
         return ResolverResult.Execute(OgcdOnTarget(Leaping, selected.Target).Intent with { AllowIdleOgcd = true });
     }
 
-    // 0b. 斩后自保链（参考 pvpza SelfSave）：斩铁剑落地后若仍在危险里，依次 防御 → 防御结束切净化 → 净化免控快结束切明镜止水。
-    //     每一步之前都重新判断"还在不在危险里"（12 米内有敌人，或近期掉血 ≥10%）；脱离危险立即停链。
+    // 0b. 全局自保链（参考 pvpza SelfSave）：不绑定斩铁剑，也不绑定任何职能/输出模式；任何时刻身处危险都按顺序
+    //     防御 → 防御结束切净化 → 净化免控快结束切明镜止水。每一步之前都重新判断"还在不在危险里"
+    //     （12 米内有敌人、生命 ≤70% 或近期掉血 ≥10%）；脱离危险立即停链。
+    //     斩铁剑落地只是让"已经在敌阵里"这一事实更明确，因此仍会参与危险判定，但不再是启动条件。
     internal static ResolverResult EvaluateSelfSave(in SamuraiPvpOgcdContext ctx)
     {
         var frame = ctx.Frame;
         var now = frame.Header.SampledAtMs;
-        if (LastActionOccurredAtMs(frame, Leaping.Key, SelfSaveTotalMs) is not { } leapingAt)
-            return ResolverResult.NoDecision;
+        var hpCritical = ctx.HpPercent is <= SelfSaveGuardHpPercent;
         var danger = CountNearbyEnemies(frame, SelfSaveDangerRadius) >= 1
+            || hpCritical
             || ctx.RecentHpDropPercent >= SelfSaveHpDropPercent;
         if (!danger)
             return ResolverResult.NoDecision;
@@ -237,13 +300,14 @@ internal static class SamuraiPvpOgcdRules
         var guardActive = HasSelfStatus(frame, GuardStatusId);
         var guardUsedAt = LastActionOccurredAtMs(frame, Guard.Key, SelfSaveTotalMs)
             ?? LastActionOccurredAtMs(frame, GuardAlt.Key, SelfSaveTotalMs);
-        var guardSince = guardUsedAt is { } g && g >= leapingAt ? g : 0;
+        // 斩后链的历史只用于"同一轮链"排序：若斩铁剑之后又开过防御，从防御这一轮继续。
+        var leapingAt = LastActionOccurredAtMs(frame, Leaping.Key, SelfSaveTotalMs);
+        var guardSince = guardUsedAt is { } g && (leapingAt is null || g >= leapingAt) ? g : 0;
 
-        // 第一步：落地后身处敌阵（10 米内 ≥2 人或自身 ≤70% 生命）且还没开过防御，立刻开防御顶住集火。
-        if (guardSince == 0
-            && !guardActive
-            && (CountNearbyEnemies(frame, SelfSaveCrowdRadius) >= 2
-                || ctx.HpPercent is <= SelfSaveGuardHpPercent))
+        // 第一步的常规"开防御"由 RuleGuard 处理（保持原有阈值与优先级）；
+        // 斩铁剑刚落地且仍在敌阵时，即使没有防御历史也从这条自保链接手开防御。
+        if (guardSince == 0 && !guardActive && leapingAt is not null
+            && (CountNearbyEnemies(frame, SelfSaveCrowdRadius) >= 2 || hpCritical))
         {
             if (ReadySelf(frame, Guard))
                 return OgcdSelfIdle(Guard);
@@ -251,6 +315,7 @@ internal static class SamuraiPvpOgcdRules
                 return OgcdSelfIdle(GuardAlt);
         }
 
+        // 防御还在生效：不提前进入净化/明镜，避免把 4 秒 99% 减伤的续链浪费掉。
         if (guardSince == 0 || guardActive)
             return ResolverResult.NoDecision;
 
@@ -274,6 +339,32 @@ internal static class SamuraiPvpOgcdRules
         return ResolverResult.NoDecision;
     }
 
+    // 2. 必杀剑·地天（29533）：低血量或附近有多名敌人时开启反伤与减伤，触发残心预备。
+    private static ResolverResult EvaluateChiten(in SamuraiPvpOgcdContext ctx)
+    {
+        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoChiten, true))
+            return ResolverResult.NoDecision;
+        if (ctx.HasZanshinProc || ctx.HasChitenBuff)
+            return ResolverResult.NoDecision;
+        if (ctx.NearbyEnemies < 1)
+            return ResolverResult.NoDecision;
+        // 浴血模式早天进场后，周围 >3 人直接开地天反击，靠挨打回血并给敌人挂崩破（不受斩铁剑冷却门控）。
+        var roleKey = ResolveRoleKey(in ctx);
+        var bloodbathCrowd = ctx.NearbyEnemies >= 4
+            && roleKey == SamuraiPvpSettings.RoleActionBloodbath;
+        // 其它情况不再「好了就放」：斩铁剑未就绪且不在约 4 秒窗口内时留着地天，等斩铁剑快转好再开，
+        // 让 4 秒反击窗口完整覆盖到斩铁剑可斩的时机。自动斩铁剑关闭/暂停时不按斩铁剑对轴，恢复原判定。
+        var leapingSync = SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoLeapingLb, true)
+            && !ctx.LeapingPaused;
+        if (!bloodbathCrowd && leapingSync && !LeapingReadyOrDueSoon(ctx.Frame))
+            return ResolverResult.NoDecision;
+        if (!(bloodbathCrowd || ctx.HpPercent is <= LowPlayerHpPercent || ctx.NearbyEnemies >= 2))
+            return ResolverResult.NoDecision;
+        if (!Ready(ctx.Frame, Chiten, out var resolved) || resolved != ChitenId)
+            return ResolverResult.NoDecision;
+        return OgcdSelf(Chiten);
+    }
+
     // 2. 残心（41577）：地天反击触发后的强力回复与伤害；8 米扇形 AoE，附近有地天敌方武士时停手。
     private static ResolverResult EvaluateZanshin(in SamuraiPvpOgcdContext ctx)
     {
@@ -293,27 +384,15 @@ internal static class SamuraiPvpOgcdRules
             : ResolverResult.NoDecision;
     }
 
-    // 3. 必杀剑·地天（29533）：低血量或附近有多名敌人时开启反伤与减伤，触发残心预备。
-    private static ResolverResult EvaluateChiten(in SamuraiPvpOgcdContext ctx)
-    {
-        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoChiten, true))
-            return ResolverResult.NoDecision;
-        if (ctx.HasZanshinProc || ctx.HasChitenBuff)
-            return ResolverResult.NoDecision;
-        if (ctx.NearbyEnemies < 1)
-            return ResolverResult.NoDecision;
-        if (!(ctx.HpPercent is <= LowPlayerHpPercent || ctx.NearbyEnemies >= 2))
-            return ResolverResult.NoDecision;
-        if (!Ready(ctx.Frame, Chiten, out var resolved) || resolved != ChitenId)
-            return ResolverResult.NoDecision;
-        return OgcdSelf(Chiten);
-    }
-
     // 4. 明镜止水（29536）：20 米内有目标且未处于雪月花预备时开启，随后由 GCD 规则打出终结与回返。
     //    明镜止水是瞬发自身能力技，移动中也能发动，不能因为 Player.IsMoving 就停手（PvP 几乎全程在移动）。
     private static ResolverResult EvaluateMeikyo(in SamuraiPvpOgcdContext ctx)
     {
         if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoMeikyo, true))
+            return ResolverResult.NoDecision;
+        // 人多时明镜止水只作为净化的平替留在自保链里（RulePurifyMeikyo），不主动开它去触发输出；
+        // 周围不多时才主动开启接天道雪月花。
+        if (ctx.NearbyEnemies >= 3 && !ctx.HasPurifyableDebuff)
             return ResolverResult.NoDecision;
         if (ctx.HasTendoProc || ctx.HasMeikyoFinisherPending)
             return ResolverResult.NoDecision;
@@ -331,7 +410,11 @@ internal static class SamuraiPvpOgcdRules
     // 5. 必杀剑·早天（29532）：没有回天且在 20 米射程内时使用，获取 10 秒回天并提供接近手段。
     private static ResolverResult EvaluateSoten(in SamuraiPvpOgcdContext ctx)
     {
-        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoSoten, true))
+        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoSoten, false))
+            return ResolverResult.NoDecision;
+        // 自动早天时只在连击回到雪风起手点释放：进场后用雪风→月光→花车的多段控制接敌，
+        // 而不是在花车段打断连击（手动早天不受此限制）。
+        if (ctx.ComboStage != 0)
             return ResolverResult.NoDecision;
         if (ctx.HasEcho)
             return ResolverResult.NoDecision;
@@ -473,7 +556,10 @@ internal static class SamuraiPvpOgcdRules
         var moving = ctx.Frame.Player.IsMoving == true;
         var lowHp = ctx.HpPercent is <= SwiftHpPercent;
         var chasing = ctx.Distance is > MeleeRange and <= SotenRange;
-        if (!(lowHp || ctx.HasPurifyableDebuff || (moving && chasing)))
+        // 防御快过期时补敏捷：敏捷自带免控与移速，正好接住防御结束后的空窗。
+        var guardExpiring = ctx.GuardRemainingMs is > 0 and <= 1_000;
+        var mode = ctx.Movement is SamuraiPvpMovementState.Retreating or SamuraiPvpMovementState.Chasing;
+        if (!(lowHp || guardExpiring || ctx.HasPurifyableDebuff || mode || (moving && chasing)))
             return ResolverResult.NoDecision;
 
         if (ctx.UseRoleActionContainer && ReadySelf(ctx.Frame, RoleActionContainer))

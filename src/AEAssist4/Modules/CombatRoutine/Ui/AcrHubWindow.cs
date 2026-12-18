@@ -30,14 +30,15 @@ internal sealed class AcrHubWindow
     internal const string PvpCommonSkillsPageKey = "pvp-common-skills";
     internal const string PvpTargetSelectorPageKey = "pvp-target-selector";
     internal const string PvpOnlineDataPageKey = "pvp-online-data";
+    internal const string PvpRecapPageKey = "pvp-recap";
     private const string HotkeyRecordingBadge = "…";
     private const string PaneItemDragPayloadType = "AE4_HUB_PANE_ITEM";
 
     // 当前会话在 PvP 模式下要追加到总览导航的 PvP 专属页；PvE 模式三项均为 false。
-    internal readonly record struct PvpHubPages(bool CommonSkills, bool TargetSelector, bool OnlineData)
+    internal readonly record struct PvpHubPages(bool CommonSkills, bool TargetSelector, bool OnlineData, bool Recap = false)
     {
         public static readonly PvpHubPages None = default;
-        public bool Any => CommonSkills || TargetSelector || OnlineData;
+        public bool Any => CommonSkills || TargetSelector || OnlineData || Recap;
     }
 
     private readonly IBindingDispatcher _dispatcher;
@@ -56,6 +57,7 @@ internal sealed class AcrHubWindow
     private int _lastHotkeyPageFrame = -1;
     private bool _previewPillOn = true;
     private bool _customCatalogLoaded;
+    private UiToastState _recapCopyToast;
     private PackageSessionKey _customCatalogSessionKey;
     private RotationIdentity? _customCatalogRotationIdentity;
     private IReadOnlyList<JobActionInfo> _customJobActions = [];
@@ -146,6 +148,15 @@ internal sealed class AcrHubWindow
                 PvpFixedIndex,
                 PvpPageKey: PvpOnlineDataPageKey));
         }
+        if (pvpPages.Recap)
+        {
+            entries.Add(new(
+                $"pvp:{PvpRecapPageKey}",
+                localize("combat.hub_nav_pvp_recap"), // PvP 复盘
+                null,
+                PvpFixedIndex,
+                PvpPageKey: PvpRecapPageKey));
+        }
 
         entries.Add(new("panels", localize("combat.hub_nav_panels"), null, 2)); // 自定义面板
         entries.Add(new("style", localize("combat.hub_nav_style"), null, 3));   // 自定义样式
@@ -182,6 +193,7 @@ internal sealed class AcrHubWindow
     {
         _selectedNavIndex = DefaultNavIndex;
         _resetDefaultsState.Reset();
+        _recapCopyToast.Clear();
         _hotkeyPageSeen = false;
         _lastHotkeyPageFrame = -1;
         _hotkeyCapture?.Cancel();
@@ -260,7 +272,7 @@ internal sealed class AcrHubWindow
             layout,
             static key => App.Loc(key),
             session.Definition.Changelog.Count,
-            BuildPvpHubPages(session));
+            BuildPvpHubPages(session, rotation));
 
         var navItems = new NavRailItem[entries.Count];
         for (var i = 0; i < entries.Count; i++)
@@ -290,7 +302,7 @@ internal sealed class AcrHubWindow
                         break;
                     case PvpFixedIndex:
                         if (entry.PvpPageKey is not null)
-                            DrawPvpPage(session, entry.PvpPageKey);
+                            DrawPvpPage(session, entry.PvpPageKey, rotation);
                         break;
                     default:
                         if (entry.PanelKey is not null && rotation is not null)
@@ -303,14 +315,17 @@ internal sealed class AcrHubWindow
     }
 
     // PvP 专属页只在 PvP 模式下出现；PvE 模式概览不显示任何 PvP 内容。
-    internal PvpHubPages BuildPvpHubPages(IRotationUiSession session)
+    internal PvpHubPages BuildPvpHubPages(IRotationUiSession session, LoadedRotation? rotation = null)
     {
         if (!IsPvpModeActive())
             return PvpHubPages.None;
+        // 复盘页只在当前 ACR 声明了复盘生成器时出现：第三方 ACR 不声明时不会出现空按钮。
+        var hasRecap = rotation?.Rotation.SupportsRecap == true;
         return new PvpHubPages(
             CommonSkills: AcrComponentRenderer.HasHostPageControls(session, HostPageKeys.PvpCommonSkills),
             TargetSelector: AcrComponentRenderer.HasHostPageControls(session, HostPageKeys.PvpTargetSelector),
-            OnlineData: _pvpOnlineData is not null);
+            OnlineData: _pvpOnlineData is not null,
+            Recap: hasRecap);
     }
 
     private bool IsPvpModeActive()
@@ -322,7 +337,7 @@ internal sealed class AcrHubWindow
         return false;
     }
 
-    private void DrawPvpPage(IRotationUiSession session, string pageKey)
+    private void DrawPvpPage(IRotationUiSession session, string pageKey, LoadedRotation? rotation)
     {
         switch (pageKey)
         {
@@ -335,7 +350,33 @@ internal sealed class AcrHubWindow
             case PvpOnlineDataPageKey:
                 _pvpOnlineData?.Draw();
                 break;
+            case PvpRecapPageKey:
+                DrawRecapPage(rotation);
+                break;
         }
+    }
+
+    // PvP 复盘页：内容由 ACR 侧生成，宿主只提供按钮与剪贴板。
+    private void DrawRecapPage(LoadedRotation? rotation)
+    {
+        using (UiColors.Push(ImGuiCol.Text, UiColors.TextMuted()))
+            UiText.Wrapped(App.Loc("combat.hub_pvp_recap_hint"));
+        UiLayout.Spacer();
+
+        var nowMs = _clock?.ElapsedMs ?? (long)(ImGui.GetTime() * 1000.0);
+        if (ScaledButton.Draw(App.Loc("combat.timeline_copy_recap"))) // 复制复盘给 AI
+        {
+            if (rotation?.Rotation.SupportsRecap == true)
+            {
+                ImGui.SetClipboardText(rotation.Rotation.BuildRecapMarkdown());
+                _recapCopyToast.Show(App.Loc("combat.copied_toast"), nowMs); // 已复制
+            }
+            else
+            {
+                _recapCopyToast.Show(App.Loc("combat.hub_pvp_recap_empty"), nowMs); // 当前 ACR 未提供复盘
+            }
+        }
+        UiToast.DrawSameLine(ref _recapCopyToast, nowMs);
     }
 
     private void DrawPvpHostPage(IRotationUiSession session, string hostPageKey, string hintKey)

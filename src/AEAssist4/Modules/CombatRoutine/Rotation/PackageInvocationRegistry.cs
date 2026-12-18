@@ -32,7 +32,9 @@ public enum PackageCallbackKind
     /// <summary>自定义 UI 页签绘制。</summary>
     CustomUiTab,
     /// <summary>ACR 独立工具面板绘制。</summary>
-    StandalonePanel
+    StandalonePanel,
+    /// <summary>复盘文本生成。</summary>
+    RecapMarkdown
 }
 
 // 全局唯一的回调单元 id。

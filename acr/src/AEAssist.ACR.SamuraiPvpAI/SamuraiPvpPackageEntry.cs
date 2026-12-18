@@ -37,7 +37,8 @@ public sealed class SamuraiPvpPackageEntry : IRoutinePackage, ICombatRoutinePack
 
         var debugMonitor = new AcrDebugMonitor<SamuraiPvpDebugMetrics>();
         var debugPanel = new SamuraiPvpDebugPanel(debugMonitor);
-        var policy = new SamuraiPvpPolicy(_host?.Log);
+        var recap = new SamuraiPvpRecap();
+        var policy = new SamuraiPvpPolicy(_host?.Log, recap);
         var targetSelector = new SamuraiPvpTargetSelector(
             _host?.Services.Get<ITargetManager>(),
             _host?.Services.Get<IObjectTable>());
@@ -47,6 +48,7 @@ public sealed class SamuraiPvpPackageEntry : IRoutinePackage, ICombatRoutinePack
             .ActionCatalog(SamuraiPvpActions.Catalog)
             .Ui(SamuraiPvpSettings.Ui)
             .StandalonePanels(debugPanel)
+            .RecapMarkdown(() => policy.BuildRecapMarkdown())
             .Command(
                 SamuraiPvpCommands.CommandToggleLeapingLb,
                 (_, _) =>

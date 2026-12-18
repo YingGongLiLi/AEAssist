@@ -99,6 +99,21 @@ public sealed class PackageRotationProxy : IRotationCallbackHost
         _targetingFrame.SetActions(actions, onLineOfSightBlocked, _sharedRangeChecks);
     }
 
+    public bool SupportsRecap => !Faulted && _callbacks.RecapMarkdown is not null;
+
+    public string BuildRecapMarkdown()
+    {
+        if (Faulted || _callbacks.RecapMarkdown is not { } id)
+            return string.Empty;
+        var result = _registry.Invoke<string>(
+            id,
+            _sessionKey,
+            PackageCallbackKind.RecapMarkdown,
+            static callback => ((RecapMarkdownCallback)callback)());
+        Observe(result);
+        return result.Succeeded ? result.Value ?? string.Empty : string.Empty;
+    }
+
     public bool HasDeclaredSetting(string key)
         => !string.IsNullOrEmpty(key) && SettingsValues is { } settings && settings.ContainsKey(key);
 
@@ -406,6 +421,8 @@ public sealed class PackageCallbackMap
     /// <summary>每帧更新 cell；作者没声明 OnUpdate 时为 null。</summary>
     public CallbackId? Update { get; init; }
     public CallbackId? ExecutionEvent { get; init; }
+    /// <summary>复盘文本生成 cell；作者没声明时为 null。</summary>
+    public CallbackId? RecapMarkdown { get; init; }
     /// <summary>自定义 UI 页签名称键（声明顺序；纯字符串，不持有包对象引用）。</summary>
     public IReadOnlyList<string> CustomUiTabKeys { get; init; } = [];
     /// <summary>自定义 UI 页签绘制 cell 映射。</summary>

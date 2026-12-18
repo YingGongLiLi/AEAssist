@@ -16,7 +16,10 @@ internal readonly ref struct SamuraiPvpGcdContext
         bool finisherRecentlyUsed,
         bool targetStunnedByUs,
         bool hasNearbyChitenEnemy,
-        bool castBackoff)
+        bool castBackoff,
+        bool targetCasting = false,
+        bool targetLeavingRange = false,
+        bool stunWillFire = false)
     {
         Frame = frame;
         Context = context;
@@ -29,6 +32,9 @@ internal readonly ref struct SamuraiPvpGcdContext
         TargetStunnedByUs = targetStunnedByUs;
         HasNearbyChitenEnemy = hasNearbyChitenEnemy;
         CastBackoff = castBackoff;
+        TargetCasting = targetCasting;
+        TargetLeavingRange = targetLeavingRange;
+        StunWillFire = stunWillFire;
     }
 
     public readonly ICombatFrame Frame;
@@ -44,6 +50,10 @@ internal readonly ref struct SamuraiPvpGcdContext
     public readonly bool HasNearbyChitenEnemy;
     /// <summary>读条刚被打断（移动/受控/目标丢失）后的退避窗口：false 时才允许再次起手读条技。</summary>
     public readonly bool CastBackoff;
+    public readonly bool TargetCasting;
+    public readonly bool TargetLeavingRange;
+    /// <summary>本帧 oGCD 通道会落下刀背击打（就绪、5 米内且目标未处于踉跄）：奥义斩浪先让位给刀背击打。</summary>
+    public readonly bool StunWillFire;
 }
 
 /// <summary>武士 PvP oGCD 规则所需的本帧只读上下文（不跨帧保留）。</summary>
@@ -71,7 +81,16 @@ internal readonly ref struct SamuraiPvpOgcdContext
         EntitySnapshot? smiteTarget,
         float? smiteDistance,
         bool hasPurifyableDebuff,
-        bool useRoleActionContainer)
+        bool useRoleActionContainer,
+        SamuraiPvpMovementState movement = SamuraiPvpMovementState.Unknown,
+        int nearbyAllies = 0,
+        int enemiesAhead = 0,
+        uint roleSelection = 0,
+        int comboStage = 0,
+        bool targetCasting = false,
+        bool targetLeavingRange = false,
+        bool stunReady = false,
+        long guardRemainingMs = 0)
     {
         Frame = frame;
         Context = context;
@@ -95,6 +114,15 @@ internal readonly ref struct SamuraiPvpOgcdContext
         SmiteDistance = smiteDistance;
         HasPurifyableDebuff = hasPurifyableDebuff;
         UseRoleActionContainer = useRoleActionContainer;
+        Movement = movement;
+        NearbyAllies = nearbyAllies;
+        EnemiesAhead = enemiesAhead;
+        RoleSelection = roleSelection;
+        ComboStage = comboStage;
+        TargetCasting = targetCasting;
+        TargetLeavingRange = targetLeavingRange;
+        StunReady = stunReady;
+        GuardRemainingMs = guardRemainingMs;
     }
 
     public readonly ICombatFrame Frame;
@@ -120,4 +148,19 @@ internal readonly ref struct SamuraiPvpOgcdContext
     public readonly float? SmiteDistance;
     public readonly bool HasPurifyableDebuff;
     public readonly bool UseRoleActionContainer;
+    /// <summary>位置差分推断出的进场/撤退/追击态势。</summary>
+    public readonly SamuraiPvpMovementState Movement;
+    public readonly int NearbyAllies;
+    public readonly int EnemiesAhead;
+    /// <summary>当前 PvP 职能选中标记（4486 浴血 / 4487 敏捷 / 4488 猛击；0 = 未知）。</summary>
+    public readonly uint RoleSelection;
+    public readonly int ComboStage;
+    /// <summary>主目标正在读条：奥义斩浪应让位给刀背击打或等读条结束。</summary>
+    public readonly bool TargetCasting;
+    /// <summary>主目标正在脱离奥义斩浪范围：暂缓读条。</summary>
+    public readonly bool TargetLeavingRange;
+    /// <summary>刀背击打是否可用（用于奥义斩浪前置判断）。</summary>
+    public readonly bool StunReady;
+    /// <summary>防御状态剩余毫秒（敏捷补位用）。</summary>
+    public readonly long GuardRemainingMs;
 }

@@ -119,7 +119,14 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
             onlineData ?? App.GetService<OnlineDataCenter>());
         Func<OverlayLayout, bool> applyLayout = mutated => _ui.Current is { } session && ApplyImmediateLayout(session, mutated);
         _drawer = new SettingsDrawer(dispatcher, clock, BuildLayout, applyLayout, _hubWindow, hostWindows);
-        _capsule = new StatusCapsule(combatRoutine, _drawer, BuildLayout, applyLayout, _rotationManager, _combat);
+        _capsule = new StatusCapsule(
+            combatRoutine,
+            _drawer,
+            BuildLayout,
+            applyLayout,
+            _rotationManager,
+            _combat,
+            pvpMode ?? App.GetService<PvpModeService>());
     }
 
     public int Priority => UpdatePriorities.OverlayLayoutFlush;

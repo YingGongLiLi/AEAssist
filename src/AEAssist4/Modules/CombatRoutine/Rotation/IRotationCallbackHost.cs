@@ -72,6 +72,10 @@ public interface IRotationCallbackHost : IDisposable, IAoeTargetingProvider
     LifecycleNoticeResult OnExitForFailedSelection()
         => OnExit();
     void OnUpdate(ICombatFrame frame, long epoch) { }
+    /// <summary>当前 ACR 是否声明了复盘生成器。</summary>
+    bool SupportsRecap => false;
+    /// <summary>生成本场复盘 Markdown；未声明该能力的 ACR 返回空串。</summary>
+    string BuildRecapMarkdown() => string.Empty;
     /// <summary>
     /// 提交前被宿主拒绝（如 ValidateLive / 请求门 / 冻结失败）的只读通知，用于弥补 resolver 来源无执行事件的观测盲区。
     /// </summary>

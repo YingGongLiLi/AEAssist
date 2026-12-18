@@ -58,6 +58,7 @@ internal sealed class StatusCapsule
     private readonly SettingsDrawer _drawer;
     private readonly RotationManager? _rotationManager;
     private readonly IMemApiCombat? _combat;
+    private readonly PvpModeService? _pvpMode;
     private readonly Action _drawQuick;
     private readonly Action _drawOpenerOptions;
     private readonly Action _drawRotationOptions;
@@ -71,7 +72,7 @@ internal sealed class StatusCapsule
     private float _tailWidth;
 
     public StatusCapsule(ICombatRoutineService combatRoutine, SettingsDrawer drawer, Func<OverlayLayout> current, Func<OverlayLayout, bool> apply,
-        RotationManager? rotationManager = null, IMemApiCombat? combat = null)
+        RotationManager? rotationManager = null, IMemApiCombat? combat = null, PvpModeService? pvpMode = null)
     {
         _combatRoutine = combatRoutine;
         _drawer = drawer;
@@ -79,6 +80,7 @@ internal sealed class StatusCapsule
         _apply = apply;
         _rotationManager = rotationManager;
         _combat = combat;
+        _pvpMode = pvpMode;
         _drawQuick = DrawQuick;
         _drawOpenerOptions = DrawOpenerOptions;
         _drawRotationOptions = DrawRotationOptions;
@@ -88,18 +90,22 @@ internal sealed class StatusCapsule
 
     // 纯函数：某个状态的环绕光参数——走一圈的秒数、每段拖尾占周长的比例、几段光、亮度。
     // 状态越"不活跃"，光越短、越慢、越暗；暂停用两段对称的光，和运行、停止的一段区分开（不只靠颜色）。
-    internal static (float PeriodSeconds, float TailFraction, int Comets, float Intensity) OrbitFor(CombatControlState state)
-        => state switch
+    internal static (float PeriodSeconds, float TailFraction, int Comets, float Intensity) OrbitFor(CombatControlState state, bool intense = false)
+    {
+        var orbit = state switch
         {
             CombatControlState.Running => (2.6f, 0.30f, 1, 1f),
             CombatControlState.Paused => (5.2f, 0.10f, 2, 0.9f),
             _ => (9f, 0.12f, 1, 0.55f),
         };
+        // PvP 战斗中环绕光转得更快，给状态胶囊一点紧张感；非 PvP / 非战斗完全保持原速。
+        return intense ? (orbit.Item1 * 0.6f, orbit.Item2, orbit.Item3, orbit.Item4) : orbit;
+    }
 
     // 纯函数：外圈环绕光同时代表极限技充能——只让拖尾长短随充能进度伸缩，亮度保持与状态一致（0 空槽最短但依然清晰，1 满槽回到状态原样）。
-    internal static (float PeriodSeconds, float TailFraction, int Comets, float Intensity) OrbitFor(CombatControlState state, float limitBreakCharge)
+    internal static (float PeriodSeconds, float TailFraction, int Comets, float Intensity) OrbitFor(CombatControlState state, float limitBreakCharge, bool intense = false)
     {
-        var orbit = OrbitFor(state);
+        var orbit = OrbitFor(state, intense);
         var charge = Math.Clamp(limitBreakCharge, 0f, 1f);
         return (
             orbit.PeriodSeconds,
@@ -346,7 +352,10 @@ internal sealed class StatusCapsule
         var backingMax = IslandPanel.LastBackingMax;
 
         // 环绕光：沿胶囊整圈描边匀速转（运行与暂停同步当前 ACR 主题色，停止保持中性灰；拖尾随极限技充能伸缩，充满转红）。垫底矩形每帧取，所以胶囊拖到哪光跟到哪；描边在窗口内边距里，放开裁剪再画。
-        var orbit = OrbitFor(state, limitBreakCharge);
+        // PvP 战斗中加速环绕光：PvP 模式服务在战斗切换与区域切换时都会更新，这里只读当前值。
+        var intense = (_pvpMode?.IsPvpMode ?? false)
+            && _combatRoutine.Snapshot?.LastFrame.Encounter.InCombat == true;
+        var orbit = OrbitFor(state, limitBreakCharge, intense);
         using (ClipRectScope.FullScreen(drawList))
         {
             UiFx.DrawOrbit(drawList, backingMin, backingMax, Radius * scale, _shownOrbitColor, time, orbit.PeriodSeconds, orbit.TailFraction, orbit.Comets, orbit.Intensity * (0.2f + 0.8f * stateSwitch));

@@ -67,6 +67,8 @@
   "ai.sam.pvp.auto_hi_elixir": "自动军用圣灵药",
   "ai.sam.pvp.short.auto_hi_elixir": "军用圣灵药",
   "ai.sam.pvp.auto_hi_elixir_hint": "自身生命不高于 35% 且 10 米内没有敌方玩家时使用军用圣灵药读条回满体力和魔力（优先于自愈）。",
+  "ai.sam.pvp.changelog.1_0_23.title": "明镜止水一套后不再空转",
+  "ai.sam.pvp.changelog.1_0_23.kaeshi": "修正天道回返雪月花打出后仍被判定为可用的问题：回返被消耗后不再按 5 秒窗口重复提交（此前会连续被宿主拒绝并在整套打完后空转约 3 秒），打完回返立刻恢复连击，也不再延迟早天。",
   "ai.sam.pvp.changelog.1_0_22.title": "PvP 复盘去重与早天窗口修正",
   "ai.sam.pvp.changelog.1_0_22.debounce": "修正刀背击打/猛击在冷却残值未归零或宿主确认前被连续帧重复提交的问题：等待真实冷却归零，同动作 400ms 内只提交一次，复盘自动合并 500ms 内连续相同动作。",
   "ai.sam.pvp.changelog.1_0_22.soten": "自动早天在明镜止水/天道雪月花与回返窗口内不再插队，避免推迟终结与回返；关闭自动刀背时奥义斩浪不再等待刀背。",

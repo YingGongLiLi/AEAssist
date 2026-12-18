@@ -51,6 +51,9 @@ internal static class SamuraiPvpGcdRules
         }
 
         if (ctx.FinisherRecentlyUsed
+            // 回返是连击跟进技：没有独立冷却，被消耗后 IsOffCooldown 仍为真而 IsUsable 为假。
+            // 必须以游戏原生可用性为准，否则宿主会以 ActionUnavailable 连续拒绝直到待回返窗口过期。
+            && FrameQuery.Action(ctx.Frame, MeikyoKaeshi.Key) is { IsUsable: true }
             && ReadyHostile(ctx.Frame, MeikyoKaeshi, target, distance, OgiRange, out _))
         {
             return GcdOnTarget(MeikyoKaeshi, target);

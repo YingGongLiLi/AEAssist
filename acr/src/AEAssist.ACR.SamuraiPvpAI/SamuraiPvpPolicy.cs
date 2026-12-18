@@ -30,6 +30,10 @@ internal sealed class SamuraiPvpPolicy
     // 导致宿主重复校验被拒、复盘同动作刷屏；同动作 400ms 内只放行第一次，等原生状态确认。
     private const long OgcdSameActionDebounceMs = 400;
 
+    // 明镜止水一套（天道雪月花 41454 → 天道回返 41455）的待回返判定只跟踪这两个动作。
+    private static readonly ActionCatalogKey[] FinisherHistoryKeys =
+        [SamuraiPvpActions.MeikyoFinisher.Key, SamuraiPvpActions.MeikyoKaeshi.Key];
+
     private readonly IGameLogHost? _log;
     private readonly SamuraiPvpRecap? _recap;
     private readonly SamuraiPvpSpatialTracker _spatial = new();
@@ -62,6 +66,15 @@ internal sealed class SamuraiPvpPolicy
         _log = log;
         _recap = recap;
     }
+
+    /// <summary>
+    /// 明镜止水一套是否还处于"打完了天道雪月花、等回返"的状态：在终结（41454）与回返（41455）中取最近一条执行记录，
+    /// 只有最近一条是终结时才视为待回返；回返一旦打出立刻结束。旧口径按固定 5 秒窗口把"任一个近期用过"当作待回返，
+    /// 回返已经打完仍被误判为可用，宿主原生校验拒绝后循环还在每帧提交已被消耗的回返，整套打完后空转约 3 秒。
+    /// </summary>
+    private static bool IsKaeshiFollowUpPending(ICombatFrame frame) =>
+        FrameQuery.TryFindLatestActiveAction(frame, FinisherHistoryKeys, 5_000, out var latest)
+        && latest.ActionKey == SamuraiPvpActions.MeikyoFinisher.Key;
 
     /// <summary>生成给 AI 的 PvP 复盘文本（由 ACR 侧自己记录）。</summary>
     public string BuildRecapMarkdown() => _recap?.BuildMarkdown() ?? string.Empty;
@@ -215,8 +228,7 @@ internal sealed class SamuraiPvpPolicy
             hasEcho: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.EchoStatusId),
             hasTendoProc: SamuraiPvpTargeting.HasSelfStatus(frame, SamuraiPvpActions.TendoProcStatusId),
             comboStage: SamuraiPvpTargeting.ComboStage(frame),
-            finisherRecentlyUsed: FrameQuery.RecentlyUsedAction(frame, SamuraiPvpActions.MeikyoFinisher.Key, 5_000)
-                || FrameQuery.RecentlyUsedAction(frame, SamuraiPvpActions.MeikyoKaeshi.Key, 5_000),
+            finisherRecentlyUsed: IsKaeshiFollowUpPending(frame),
             targetStunnedByUs: stunnedByUs,
             hasNearbyChitenEnemy: SamuraiPvpTargeting.HasNearbyChitenEnemy(
                 frame, SamuraiPvpTargeting.ChitenAoeAvoidRange),
@@ -268,8 +280,7 @@ internal sealed class SamuraiPvpPolicy
         var killCount = Math.Clamp(
             SettingQuery.ReadIntOrDefault(context, SamuraiPvpSettings.LeapingKillCount, 1), 1, 5);
         var safetyStop = SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingSafetyStop, true);
-        var finisherPending = FrameQuery.RecentlyUsedAction(frame, SamuraiPvpActions.MeikyoFinisher.Key, 5_000)
-            || FrameQuery.RecentlyUsedAction(frame, SamuraiPvpActions.MeikyoKaeshi.Key, 5_000);
+        var finisherPending = IsKaeshiFollowUpPending(frame);
         var smite = SamuraiPvpTargeting.SelectSmiteTarget(frame);
         var hpPercent = FrameQuery.HpPercent(frame.Player);
         var hpDrop = TrackHpDrop(frame, hpPercent);

@@ -168,6 +168,54 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void GcdResumesComboAfterKaeshiWasUsedInsteadOfRetryingIt()
+    {
+        // 回返已经打出（最近一次执行记录是 41455）：旧口径按 5 秒窗口把"终结或回返任一个近期用过"都当成待回返，
+        // 导致整套打完后仍每帧提交已被消耗的回返、空转约 3 秒；现在应立刻回到雪风连击。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions:
+            [
+                State(MeikyoFinisher, MeikyoFinisherId),
+                State(MeikyoKaeshi, MeikyoKaeshiId),
+                State(Gekko, GekkoId),
+            ],
+            combo: new ComboSnapshot(YukikazeId, 10_000),
+            sampledAtMs: 4_000,
+            history: History((MeikyoFinisher, 1_000), (MeikyoKaeshi, 3_000)));
+
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, ruleId);
+        Assert.Equal(Gekko.Key, result.Intent.ActionKey);
+        Assert.Equal(ActionTarget.ForObjectId(EnemyA), result.Intent.Target);
+    }
+
+    [Fact]
+    public void GcdDoesNotSubmitUnusableKaeshiWhileWaitingForFollowUp()
+    {
+        // 回返是连击跟进技：被消耗后没有独立冷却（offcd 仍为 true），但原生 IsUsable=false。
+        // 待回返窗口内也不能把宽松就绪口径当作可提交，否则宿主会连续 ActionUnavailable 并空过 GCD。
+        var policy = new SamuraiPvpPolicy();
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions:
+            [
+                State(MeikyoKaeshi, MeikyoKaeshiId, isUsable: false, isOffCooldown: true),
+                State(Gekko, GekkoId),
+            ],
+            combo: new ComboSnapshot(YukikazeId, 10_000),
+            sampledAtMs: 4_000,
+            history: History((MeikyoFinisher, 1_000)));
+
+        var result = policy.Gcd(frame, new ResolverContext(1, default), out var ruleId);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, ruleId);
+        Assert.Equal(Gekko.Key, result.Intent.ActionKey);
+    }
+
+    [Fact]
     public void GcdSkipsTendoFinisherWhileMoving()
     {
         var policy = new SamuraiPvpPolicy();
@@ -2361,6 +2409,27 @@ public sealed class SamuraiPvpPolicyTests
             sampledAtMs: 7_000,
             history: History((MeikyoFinisher, 1_000)));
         Assert.Equal(ResolverOutcome.Execute, policy.Ogcd(outsideWindow, context, out var rule).Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSoten, rule);
+    }
+
+    [Fact]
+    public void AutoSotenResumesAfterKaeshiIsUsed()
+    {
+        // 回返打完后待回返窗口立即结束：早天不应因为"回返刚刚用过"再被压住最多 5 秒。
+        var enabled = new Dictionary<string, SettingValue>(StringComparer.Ordinal)
+        {
+            [SamuraiPvpSettings.AutoSoten] = SettingValue.FromBool(true),
+        };
+        var context = new ResolverContext(1, default, enabled);
+        var policy = new SamuraiPvpPolicy();
+        var afterKaeshi = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(10, 0, 0))],
+            actions: [State(Soten, SotenId)],
+            sampledAtMs: 4_000,
+            history: History((MeikyoFinisher, 1_000), (MeikyoKaeshi, 3_000)));
+
+        var result = policy.Ogcd(afterKaeshi, context, out var rule);
+        Assert.Equal(ResolverOutcome.Execute, result.Outcome);
         Assert.Equal(SamuraiPvpOgcdRules.RuleSoten, rule);
     }
 

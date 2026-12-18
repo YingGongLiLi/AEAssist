@@ -917,6 +917,7 @@ public sealed class RuntimePerfGateTests
         public bool TrySetMechanicTarget(ulong objectId, uint dataId, ulong? expectedCurrentTargetId) => false;
         public bool TryClearTarget(ulong objectId, uint dataId) => false;
         public bool CanAttackBattleNpc(IGameObject target) => false;
+        public bool CanAttackPlayer(IGameObject target) => false;
         public bool CanAttackUnflaggedBattleNpc(ulong objectId, uint dataId) => false;
         public Vector3 FrontPosition(IBattleChara? target) => Vector3.Zero;
         public Vector3 BehindPosition(IBattleChara? target) => Vector3.Zero;

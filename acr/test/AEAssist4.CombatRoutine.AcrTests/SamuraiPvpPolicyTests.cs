@@ -1844,6 +1844,48 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void HiElixirTriggersWhenOutOfMpAboveLowHpThreshold()
+    {
+        // 血条 + 蓝条结合：没蓝（<2000 MP，自愈/净化都用不了）时圣灵药阈值放宽到 70%，
+        // 不用等血量掉到 35% 才读 4.5 秒圣灵药；蓝够时仍按原逻辑只在 ≤35% 交。
+        var policy = new SamuraiPvpPolicy();
+
+        var oomMidHp = BuildFrame(
+            enemies: [],
+            actions:
+            [
+                State(SelfHeal, SelfHealId, isUsable: false, isOffCooldown: true, isResourceSufficient: false),
+                State(HiElixir, HiElixirId),
+            ],
+            selfHp: 60_000,
+            selfMp: 1_500);
+        var oomResult = policy.Ogcd(oomMidHp, new ResolverContext(1, default), out var oomRule);
+        Assert.Equal(ResolverOutcome.Execute, oomResult.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleHiElixir, oomRule);
+        Assert.Equal(HiElixir.Key, oomResult.Intent.ActionKey);
+
+        var mpMidHp = BuildFrame(
+            enemies: [],
+            actions: [State(HiElixir, HiElixirId)],
+            selfHp: 60_000,
+            selfMp: 4_000,
+            sampledAtMs: 2_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(mpMidHp, new ResolverContext(1, default), out _).Outcome);
+
+        var oomHighHp = BuildFrame(
+            enemies: [],
+            actions: [State(HiElixir, HiElixirId)],
+            selfHp: 85_000,
+            selfMp: 1_500,
+            sampledAtMs: 3_000);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Ogcd(oomHighHp, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
     public void AutoHiElixirSkippedWhileMoving()
     {
         var policy = new SamuraiPvpPolicy();

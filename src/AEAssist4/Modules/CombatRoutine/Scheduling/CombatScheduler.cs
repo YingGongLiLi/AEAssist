@@ -1584,9 +1584,20 @@ public sealed class CombatScheduler
 
     private void RecordPendingAnimationLock(AttemptId attemptId, ActionLane lane, uint actualId, long expectedCastTimeMs, in ExecutionHostState state)
     {
-        if (expectedCastTimeMs > 0
-            || !JobCatalog.TryGetAnimationLockMs(actualId, out var intrinsicLockMs)
-            || intrinsicLockMs <= Math.Max(state.WeaveLockBudgetMs, SimulatedActionTiming.DefaultAnimationLockMs))
+        if (expectedCastTimeMs > 0)
+            return;
+        var hasIntrinsic = JobCatalog.TryGetAnimationLockMs(actualId, out var intrinsicLockMs);
+        // PvP 技能与通用技能不在职业目录里：仅 PvP 场景下对未收录动作按默认动画锁（600ms）保守记录。
+        // 否则空闲窗口插入的保命 oGCD（自愈/净化等）提交后宿主认为没有动画锁，下一帧立刻提交 GCD，
+        // 服务器丢弃保命技：没回血、CD 不进、策略反复重提（实测自愈 Cancelled，随后被集火打死）。
+        // PvE 的未收录动作维持旧行为，避免改变既有职业/测试的窗口节奏。
+        if (!hasIntrinsic)
+        {
+            if (_callbackFrame.Encounter.IsPvp != true)
+                return;
+            intrinsicLockMs = SimulatedActionTiming.DefaultAnimationLockMs;
+        }
+        else if (intrinsicLockMs <= Math.Max(state.WeaveLockBudgetMs, SimulatedActionTiming.DefaultAnimationLockMs))
             return;
 
         var lockStartMs = lane == ActionLane.Gcd

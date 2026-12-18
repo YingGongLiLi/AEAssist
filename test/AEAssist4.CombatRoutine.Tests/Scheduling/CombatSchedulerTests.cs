@@ -282,6 +282,23 @@ public sealed partial class CombatSchedulerTests
         Assert.True(scheduler.CalculateWindow(State(750, gcd: 0, animationLock: 0, cycle: 1)).CanSubmitGcd);
     }
 
+    // PvP 技能不在职业目录：未收录动作在 PvP 场景按默认动画锁 600ms 记录，避免空闲窗口插入的保命 oGCD
+    // 提交后下一帧 GCD 抢在动画锁内提交，服务器丢弃保命技（实测自愈 Cancelled、CD 不进、反复重提）。
+    [Fact]
+    public void PvpUnlistedActionSubmissionBlocksNextGcdDuringDefaultAnimationLock()
+    {
+        var scheduler = new CombatScheduler();
+        WithFrame(frame => scheduler.ExecuteFrame(
+            frame with { Encounter = frame.Encounter with { IsPvp = true, InCombat = true } },
+            State(100, gcd: 2_000), new Host(), new TestRotation(Intent(29711)), true, false));
+        Assert.Equal(ActionAttemptState.Submitted, scheduler.Attempts[0].State);
+
+        // PvP 未收录动作按默认动画锁 600ms 记录：150ms 后仍剩锁，650ms 后仍有残余，800ms 后清零。
+        Assert.True(scheduler.CalculateWindow(State(150, gcd: 0)).AnimationLockRemainingMs > 0);
+        Assert.True(scheduler.CalculateWindow(State(650, gcd: 0)).AnimationLockRemainingMs > 0);
+        Assert.Equal(0, scheduler.CalculateWindow(State(800, gcd: 0)).AnimationLockRemainingMs);
+    }
+
     // 未结算的 oGCD 预留仅占用一个插槽容量（计入 `usedWeaves`），在无服务器回包栅栏时不会关闭整条 oGCD lane。
     [Fact]
     public void AnUnconfirmedOgcdReservationDoesNotCloseTheOgcdLane()

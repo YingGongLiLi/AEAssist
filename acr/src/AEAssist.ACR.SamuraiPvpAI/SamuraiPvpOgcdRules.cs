@@ -39,6 +39,9 @@ internal static class SamuraiPvpOgcdRules
     private const int SelfHealBurstHpPercent = 85;
     private const int SelfHealBurstDropPercent = 15;
     private const int ElixirHpPercent = 35;
+    // 没蓝（MP < 自愈消耗）时圣灵药放宽到 70%：没蓝意味着自愈/净化都用不了，靠血条+蓝条一起判断，
+    // 别等血量掉到 35% 才读 4.5 秒圣灵药；蓝够且自愈可用时仍先用瞬发自愈。
+    private const int ElixirNoManaHpPercent = 70;
     private const int SwiftHpPercent = 60;
     // 自愈（29711）每次消耗 2000 MP：蓝够时继续自愈，蓝不够（或自愈不可用）才读条军用圣灵药回满。
     private const uint SelfHealMpCost = 2_000;
@@ -210,16 +213,21 @@ internal static class SamuraiPvpOgcdRules
             : ResolverResult.NoDecision;
     }
 
-    // 3. 自动军用圣灵药（29055）：生命不高于 35% 时读条回满体力和魔力。
-    //    周围没人时直接读条省蓝；周围有人时不再要求安全窗口，改为「蓝够就继续自愈，自愈把蓝奶空后才交圣灵药」，
-    //    由圣灵药同时回满体力与魔力。
+    // 3. 自动军用圣灵药（29055）：血条与蓝条结合判断。
+    //    - 生命不高于 35%：常规读条回满体力与魔力；
+    //    - 没蓝（MP < 自愈消耗 2000，自愈/净化都放不出）且生命 ≤70%：同样交圣灵药，同时回血回蓝；
+    //    - 蓝够且周围有人时先用瞬发自愈，不读 4.5 秒圣灵药（原逻辑保留）。
     private static ResolverResult EvaluateHiElixir(in SamuraiPvpOgcdContext ctx)
     {
         if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoHiElixir, true))
             return ResolverResult.NoDecision;
-        if (ctx.HpPercent is not { } hp || hp > ElixirHpPercent)
+        if (ctx.HpPercent is not { } hp)
             return ResolverResult.NoDecision;
-        if (ctx.NearbyEnemies > 0 && HasMpForSelfHeal(ctx.Frame))
+        var hasMana = HasMpForSelfHeal(ctx.Frame);
+        var needed = hp <= ElixirHpPercent || (!hasMana && hp <= ElixirNoManaHpPercent);
+        if (!needed)
+            return ResolverResult.NoDecision;
+        if (hasMana && ctx.NearbyEnemies > 0)
             return ResolverResult.NoDecision;
         // 军用圣灵药需 4.5 秒读条：移动中或宿主暂缓读条时不提交，避免被 Movement 取消后反复重试。
         if (ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)

@@ -63,6 +63,29 @@ public sealed class PvpModeRotationSelectionTests
     }
 
     [Fact]
+    public void StoredPvpRecapSurvivesRestartSoPveCanStillCopyIt()
+    {
+        using var directory = new TemporaryDirectory("AEAssist4.PvpRecapStore");
+        var pluginInterface = DispatchProxyStub.Create<IDalamudPluginInterface>((method, _) => method.Name switch
+        {
+            "GetPluginConfigDirectory" => directory.Path,
+            _ => DispatchProxyStub.Default(method.ReturnType),
+        });
+        var duty = DispatchProxyStub.Create<IMemApiDuty>((_, _) => false);
+
+        using (var first = new PvpModeService(duty, null, pluginInterface))
+            first.RememberPvpRecap("# Samurai PvP Recap (ACR)");
+
+        // 重载/重启后在 PvE 启动：新实例仍能读到上一场 PvP 复盘，总览的复盘页据此出现。
+        using var restarted = new PvpModeService(duty, null, pluginInterface);
+        Assert.Equal("# Samurai PvP Recap (ACR)", restarted.LastPvpRecapMarkdown);
+
+        // 空复盘（没出手就离开 PvP）不覆盖上一次有效留存。
+        restarted.RememberPvpRecap(string.Empty);
+        Assert.Equal("# Samurai PvP Recap (ACR)", restarted.LastPvpRecapMarkdown);
+    }
+
+    [Fact]
     public void EnteringPvpWithoutMatchingPvpRotationClearsRotationAndRestoresPveOnExit()
     {
         using var harness = new Harness(emitPvpPackage: false);

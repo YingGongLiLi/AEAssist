@@ -96,7 +96,7 @@ internal sealed class StatusCapsule
             _ => (9f, 0.12f, 1, 0.55f),
         };
 
-    // 纯函数：外圈环绕光同时代表极限技充能——拖尾长短与亮度随充能进度缩放（0 空槽最短最暗，1 满槽回到状态原样）。
+    // 纯函数：外圈环绕光同时代表极限技充能——只让拖尾长短随充能进度伸缩，亮度保持与状态一致（0 空槽最短但依然清晰，1 满槽回到状态原样）。
     internal static (float PeriodSeconds, float TailFraction, int Comets, float Intensity) OrbitFor(CombatControlState state, float limitBreakCharge)
     {
         var orbit = OrbitFor(state);
@@ -105,7 +105,7 @@ internal sealed class StatusCapsule
             orbit.PeriodSeconds,
             orbit.TailFraction * (0.2f + 0.8f * charge),
             orbit.Comets,
-            orbit.Intensity * (0.35f + 0.65f * charge));
+            orbit.Intensity);
     }
 
     // 纯函数：外圈环绕光目标色——运行与暂停跟随当前 ACR 主题色，停止保持中性灰（停止状态颜色不变）；

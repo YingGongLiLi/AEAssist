@@ -820,11 +820,11 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
 
     private static Vector2 MeasureSelect(OverlayItem item, OverlayLayout layout)
     {
-        var widest = LocalizeLabel(item.LabelKey);
+        var widest = SelectButtonLabel(item, null);
         var widestWidth = ImGui.CalcTextSize(widest).X;
         for (var index = 0; index < item.Options.Count; index++)
         {
-            var label = LocalizeLabel(item.Options[index].LabelKey);
+            var label = SelectButtonLabel(item, item.Options[index].Key);
             var width = ImGui.CalcTextSize(label).X;
             if (width <= widestWidth)
                 continue;
@@ -872,7 +872,7 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
     private void DrawSelect(IRotationUiSession session, OverlayItem item, Vector2 cell)
     {
         var currentKey = ReadSelectKey(session, item);
-        var label = $"{SelectOptionLabel(item, currentKey)} \u25BE";
+        var label = $"{SelectButtonLabel(item, currentKey)} \u25BE";
         if (ScaledButton.DrawSized(label, cell))
             IslandPanel.OpenPopup(OverlaySelectPopupId);
         ShowControlTooltip(session, item);
@@ -913,6 +913,14 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
                 return LocalizeLabel(item.Options[index].LabelKey);
         }
         return key ?? string.Empty;
+    }
+
+    // 开关窗格里的下拉按钮显示「标题(当前选项)」——单看选项名不知道在选什么，用括号承接而不是等号。
+    private static string SelectButtonLabel(OverlayItem item, string? key)
+    {
+        var title = LocalizeLabel(item.LabelKey);
+        var option = SelectOptionLabel(item, key);
+        return title.Length == 0 ? option : $"{title}({option})";
     }
 
     private void DrawAction(IRotationUiSession session, OverlayItem item, Vector2 cell)

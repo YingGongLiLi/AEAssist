@@ -303,18 +303,20 @@ public sealed class IslandFxTests
         Assert.Equal(UiColors.IslandStopped, StatusCapsule.OrbitColorFor(CombatControlState.Stopped, accentB));
     }
 
-    // 外圈环绕光同时表示极限技充能：拖尾与亮度随充能进度增长，充满时整圈转红。
+    // 外圈环绕光同时表示极限技充能：只让拖尾长短随充能进度增长（亮度不变，空槽也清晰可辨），充满时整圈转红。
     [Fact]
     public void CapsuleOrbitMarksLimitBreakChargeAndTurnsRedWhenFull()
     {
+        var baseline = StatusCapsule.OrbitFor(CombatControlState.Running);
         var empty = StatusCapsule.OrbitFor(CombatControlState.Running, 0f);
         var half = StatusCapsule.OrbitFor(CombatControlState.Running, 0.5f);
         var full = StatusCapsule.OrbitFor(CombatControlState.Running, 1f);
 
         Assert.True(empty.TailFraction < half.TailFraction);
         Assert.True(half.TailFraction < full.TailFraction);
-        Assert.True(empty.Intensity < half.Intensity);
-        Assert.True(half.Intensity < full.Intensity);
+        Assert.Equal(baseline.Intensity, empty.Intensity);
+        Assert.Equal(baseline.Intensity, half.Intensity);
+        Assert.Equal(baseline.Intensity, full.Intensity);
         Assert.Equal(StatusCapsule.OrbitFor(CombatControlState.Running), full);
 
         var accent = new Vector4(0.25f, 0.72f, 0.58f, 1f);

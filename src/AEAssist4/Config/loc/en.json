@@ -401,6 +401,7 @@
   "combat.launcher_disable_pvp": "Disable in PvP",
   "combat.capsule_pane_hotkeys": "Hotkey panel",
   "combat.capsule_opener": "Opener",
+  "combat.capsule_acr": "ACR",
   "combat.capsule_timeline": "Current timeline",
   "combat.capsule_timeline_none": "None selected",
   "combat.capsule_timeline_empty": "No timeline available here",

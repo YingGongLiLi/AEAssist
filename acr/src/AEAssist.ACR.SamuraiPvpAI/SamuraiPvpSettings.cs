@@ -20,6 +20,12 @@ internal static class SamuraiPvpSettings
     public const string AutoBloodbath = "pvp-auto-bloodbath";
     public const string AutoSprint = "pvp-auto-sprint";
     public const string AutoSwift = "pvp-auto-swift";
+    public const string RoleActionMode = "pvp-role-action-mode";
+    public const string RoleActionAuto = "auto";
+    public const string RoleActionOff = "off";
+    public const string RoleActionSmite = "smite";
+    public const string RoleActionBloodbath = "bloodbath";
+    public const string RoleActionSwift = "swift";
     public const string AutoPurify = "pvp-auto-purify";
     public const string AutoGuard = "pvp-auto-guard";
     public const string AutoSelfHeal = "pvp-auto-self-heal";
@@ -33,6 +39,39 @@ internal static class SamuraiPvpSettings
     public const string TargetPriorityMarked = "marked";
 
     public const string HotkeyToggleLeapingLb = SamuraiPvpCommands.CommandToggleLeapingLb;
+
+    private static readonly IReadOnlyList<UiOption> RoleActionOptions =
+    [
+        new(RoleActionAuto, "ai.sam.pvp.role_action_auto"),
+        new(RoleActionSmite, "ai.sam.pvp.role_action_smite"),
+        new(RoleActionBloodbath, "ai.sam.pvp.role_action_bloodbath"),
+        new(RoleActionSwift, "ai.sam.pvp.role_action_swift"),
+        new(RoleActionOff, "ai.sam.pvp.role_action_off"),
+    ];
+
+    /// <summary>
+    /// 职能技能下拉（猛击 / 浴血 / 敏捷 三选一，互斥）：默认「自动」跟随游戏内当前选中的 PvP 职能技能，
+    /// 也可手动指定其一或关闭；旧版三个独立开关若显式关闭仍作为兼容开关生效。
+    /// </summary>
+    internal static bool IsRoleActionEnabled(ICallbackContext? context, string roleKey)
+    {
+        var legacyKey = roleKey switch
+        {
+            RoleActionSmite => AutoSmite,
+            RoleActionBloodbath => AutoBloodbath,
+            RoleActionSwift => AutoSwift,
+            _ => null,
+        };
+        if (legacyKey is not null && !SettingQuery.ReadBoolOrDefault(context, legacyKey, true))
+            return false;
+
+        var mode = SettingQuery.ReadOptionOrDefault(context, RoleActionMode, RoleActionAuto);
+        if (string.Equals(mode, RoleActionOff, StringComparison.Ordinal))
+            return false;
+        if (string.Equals(mode, RoleActionAuto, StringComparison.Ordinal))
+            return true;
+        return string.Equals(mode, roleKey, StringComparison.Ordinal);
+    }
 
     private static readonly IReadOnlyList<UiOption> TargetPriorityOptions =
     [
@@ -127,22 +166,13 @@ internal static class SamuraiPvpSettings
                 sectionKey: "ai.sam.pvp.section.rotation",
                 descriptionKey: "ai.sam.pvp.auto_stun_hint",
                 includeInOverlay: true)
-            .AddToggle(
-                AutoSmite,
-                "ai.sam.pvp.auto_smite",
-                "ai.sam.pvp.short.auto_smite",
-                defaultValue: true,
+            .AddOverlaySelectSetting(
+                RoleActionMode,
+                "ai.sam.pvp.role_action",
+                RoleActionAuto,
+                RoleActionOptions,
                 sectionKey: "ai.sam.pvp.section.role",
-                descriptionKey: "ai.sam.pvp.auto_smite_hint",
-                includeInOverlay: true)
-            .AddToggle(
-                AutoBloodbath,
-                "ai.sam.pvp.auto_bloodbath",
-                "ai.sam.pvp.short.auto_bloodbath",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.role",
-                descriptionKey: "ai.sam.pvp.auto_bloodbath_hint",
-                includeInOverlay: true)
+                descriptionKey: "ai.sam.pvp.role_action_hint")
             .AddToggle(
                 AutoPurify,
                 "ai.sam.pvp.auto_purify",
@@ -180,16 +210,8 @@ internal static class SamuraiPvpSettings
                 "ai.sam.pvp.auto_sprint",
                 "ai.sam.pvp.short.auto_sprint",
                 defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.role",
+                sectionKey: "ai.sam.pvp.section.common",
                 descriptionKey: "ai.sam.pvp.auto_sprint_hint",
-                includeInOverlay: true)
-            .AddToggle(
-                AutoSwift,
-                "ai.sam.pvp.auto_swift",
-                "ai.sam.pvp.short.auto_swift",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.role",
-                descriptionKey: "ai.sam.pvp.auto_swift_hint",
                 includeInOverlay: true)
             .AddToggle(
                 AutoTarget,
@@ -212,6 +234,12 @@ internal static class SamuraiPvpSettings
                 defaultValue: true,
                 sectionKey: "ai.sam.pvp.section.role",
                 descriptionKey: "ai.sam.pvp.role_action_container_hint")
+            .AddChangelog(
+                "1.0.18",
+                "2026-12-18",
+                "ai.sam.pvp.changelog.1_0_18.title",
+                "ai.sam.pvp.changelog.1_0_18.role",
+                "ai.sam.pvp.changelog.1_0_18.labels")
             .AddChangelog(
                 "1.0.17",
                 "2026-12-18",

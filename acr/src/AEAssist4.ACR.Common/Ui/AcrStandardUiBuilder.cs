@@ -148,6 +148,32 @@ public sealed class AcrStandardUiBuilder
         return this;
     }
 
+    /// <summary>添加一个下拉单选控件，并加入默认 controls 浮层窗格（浮层上画成可点选的下拉）。</summary>
+    public AcrStandardUiBuilder AddOverlaySelectSetting(
+        string key,
+        string labelKey,
+        string defaultOptionKey,
+        IReadOnlyList<UiOption> options,
+        string? sectionKey = null,
+        string? descriptionKey = null,
+        IReadOnlyList<UiDependency>? dependencies = null)
+    {
+        var control = new UiControl(
+            key,
+            labelKey,
+            UiControlKind.Select,
+            SettingValue.FromOptionKey(defaultOptionKey),
+            Options: options,
+            Dependencies: dependencies)
+        {
+            SectionKey = sectionKey,
+            DescriptionKey = descriptionKey,
+        };
+        _controls.Add(control);
+        _overlayToggleKeys.Add(key);
+        return this;
+    }
+
     /// <summary>添加一个浮点滑块设置。</summary>
     public AcrStandardUiBuilder AddSliderSetting(
         string key,

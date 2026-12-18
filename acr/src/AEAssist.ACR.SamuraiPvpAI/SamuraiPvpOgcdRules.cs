@@ -371,7 +371,7 @@ internal static class SamuraiPvpOgcdRules
     // 容器只会发动选中那一个子技能：若自身状态表明选中的是浴血/敏捷，按容器会放错技能，直接跳过。
     private static ResolverResult EvaluateSmite(in SamuraiPvpOgcdContext ctx)
     {
-        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoSmite, true))
+        if (!SamuraiPvpSettings.IsRoleActionEnabled(ctx.Context, SamuraiPvpSettings.RoleActionSmite))
             return ResolverResult.NoDecision;
         if (ctx.SmiteTarget is not { } target
             || ctx.SmiteDistance is not { } distance
@@ -421,7 +421,7 @@ internal static class SamuraiPvpOgcdRules
     //     开启容器时通过 43259 发动，否则直按 43246。
     private static ResolverResult EvaluateBloodbath(in SamuraiPvpOgcdContext ctx)
     {
-        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoBloodbath, true))
+        if (!SamuraiPvpSettings.IsRoleActionEnabled(ctx.Context, SamuraiPvpSettings.RoleActionBloodbath))
             return ResolverResult.NoDecision;
         if (ctx.NearbyEnemies < 1)
             return ResolverResult.NoDecision;
@@ -462,7 +462,7 @@ internal static class SamuraiPvpOgcdRules
     //     仅当 PvP 职能选中敏捷时可用；残血、带可净化异常或移动追击目标时使用，通过容器 43259 发动。
     private static ResolverResult EvaluateSwift(in SamuraiPvpOgcdContext ctx)
     {
-        if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoSwift, true))
+        if (!SamuraiPvpSettings.IsRoleActionEnabled(ctx.Context, SamuraiPvpSettings.RoleActionSwift))
             return ResolverResult.NoDecision;
         if (HasSelfStatus(ctx.Frame, SwiftStatusId))
             return ResolverResult.NoDecision;

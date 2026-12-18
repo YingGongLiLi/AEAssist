@@ -66,7 +66,7 @@ internal sealed class SamuraiPvpTargetSelector
         // 猛击射程 10 米内出现 ≤25% 生命且职能为猛击（或读不到标记）时，直接把硬目标切给他，
         // 既避免自动选敌按评分挑走别的敌人，也让宿主原生校验面对的就是当前选中目标。
         EntitySnapshot? desired;
-        if (SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.AutoSmite, true)
+        if (SamuraiPvpSettings.IsRoleActionEnabled(context, SamuraiPvpSettings.RoleActionSmite)
             && SamuraiPvpTargeting.RoleSelectionStatus(frame) is 0 or SamuraiPvpActions.RoleSmiteSelectedStatusId
             && SamuraiPvpTargeting.SelectSmiteTarget(frame) is { } smite)
         {

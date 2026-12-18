@@ -1,6 +1,7 @@
 using System.Numerics;
 using AEAssist4.CombatRoutine.Contracts;
 using AEAssist4.CombatRoutine.Ui;
+using AEAssist4.Framework.MemApi;
 using AEAssist4.Framework.Windows;
 using AEAssist4.ImGuiEx.Controls;
 using AEAssist4.ImGuiEx.Effects;
@@ -25,6 +26,7 @@ internal sealed class StatusCapsule
     internal const string WindowId = "###aeassist-status-capsule";
     internal const string QuickWindowId = "###aeassist-capsule-quick";
     private const string OpenerPopupId = "##aeassist-quick-opener";
+    private const string RotationPopupId = "##aeassist-quick-rotation";
     private const string TimelinePopupId = "##aeassist-quick-timeline";
     private const string DutyModePopupId = "##aeassist-quick-duty-mode";
     private static readonly CombatDutyMode[] DutyModes = [CombatDutyMode.Auto, CombatDutyMode.Casual, CombatDutyMode.HighEnd];
@@ -54,8 +56,11 @@ internal sealed class StatusCapsule
     private readonly Func<OverlayLayout> _current;
     private readonly Func<OverlayLayout, bool> _apply;
     private readonly SettingsDrawer _drawer;
+    private readonly RotationManager? _rotationManager;
+    private readonly IMemApiCombat? _combat;
     private readonly Action _drawQuick;
     private readonly Action _drawOpenerOptions;
+    private readonly Action _drawRotationOptions;
     private readonly Action _drawTimelineOptions;
     private readonly Action _drawDutyModeOptions;
     private readonly IslandFlyout _quick = new(QuickWindowId);
@@ -65,14 +70,18 @@ internal sealed class StatusCapsule
     private Vector2 _dragStart;
     private float _tailWidth;
 
-    public StatusCapsule(ICombatRoutineService combatRoutine, SettingsDrawer drawer, Func<OverlayLayout> current, Func<OverlayLayout, bool> apply)
+    public StatusCapsule(ICombatRoutineService combatRoutine, SettingsDrawer drawer, Func<OverlayLayout> current, Func<OverlayLayout, bool> apply,
+        RotationManager? rotationManager = null, IMemApiCombat? combat = null)
     {
         _combatRoutine = combatRoutine;
         _drawer = drawer;
         _current = current;
         _apply = apply;
+        _rotationManager = rotationManager;
+        _combat = combat;
         _drawQuick = DrawQuick;
         _drawOpenerOptions = DrawOpenerOptions;
+        _drawRotationOptions = DrawRotationOptions;
         _drawTimelineOptions = DrawTimelineOptions;
         _drawDutyModeOptions = DrawDutyModeOptions;
     }
@@ -87,7 +96,24 @@ internal sealed class StatusCapsule
             _ => (9f, 0.12f, 1, 0.55f),
         };
 
-    // 纯函数：外圈环绕光目标色——运行与暂停跟随当前 ACR 主题色，停止保持中性灰（停止状态颜色不变）。
+    // 纯函数：外圈环绕光同时代表极限技充能——拖尾长短与亮度随充能进度缩放（0 空槽最短最暗，1 满槽回到状态原样）。
+    internal static (float PeriodSeconds, float TailFraction, int Comets, float Intensity) OrbitFor(CombatControlState state, float limitBreakCharge)
+    {
+        var orbit = OrbitFor(state);
+        var charge = Math.Clamp(limitBreakCharge, 0f, 1f);
+        return (
+            orbit.PeriodSeconds,
+            orbit.TailFraction * (0.2f + 0.8f * charge),
+            orbit.Comets,
+            orbit.Intensity * (0.35f + 0.65f * charge));
+    }
+
+    // 纯函数：外圈环绕光目标色——运行与暂停跟随当前 ACR 主题色，停止保持中性灰（停止状态颜色不变）；
+    // 极限技槽充满时整圈变红，提示极限技已可用。
+    internal static Vector4 OrbitColorFor(CombatControlState state, Vector4 accent, bool limitBreakFull)
+        => limitBreakFull ? UiColors.Error : OrbitColorFor(state, accent);
+
+    // 纯函数：外圈环绕光目标色（不考虑极限技）。
     internal static Vector4 OrbitColorFor(CombatControlState state, Vector4 accent)
         => state == CombatControlState.Stopped ? UiColors.IslandStopped : accent;
 
@@ -181,7 +207,13 @@ internal sealed class StatusCapsule
                 break;
         }
 
-        // 状态或主题色一变：状态点保持三态语义色渐变，外圈环绕光颜色平滑过渡到目标色（运行/暂停随 ACR 主题色，停止保持灰），状态文字淡入。
+        // 极限技槽：外圈环绕光拖尾随充能进度伸缩；充满时整枚胶囊（外圈与状态点/文字）转为红色提示极限技可用。
+        var limitBreakCharge = _combat?.LimitBreakCharge() ?? 0f;
+        var limitBreakFull = _combat?.IsLimitBreakFull() ?? false;
+        if (limitBreakFull)
+            stateColor = UiColors.Error;
+
+        // 状态或主题色一变：状态点保持三态语义色渐变，外圈环绕光颜色平滑过渡到目标色（运行/暂停随 ACR 主题色，停止保持灰，极限技满转红），状态文字淡入。
         var stateSwitch = UiAnim.Switch(ImGui.GetID("##capsule-state"), (int)state, UiAnim.BounceSeconds);
         var colorLerp = Math.Clamp(ImGui.GetIO().DeltaTime / UiAnim.StateSeconds, 0f, 1f);
         _shownStateColor = _hasShownStateColor
@@ -190,7 +222,7 @@ internal sealed class StatusCapsule
         _hasShownStateColor = true;
         stateColor = _shownStateColor;
 
-        var targetOrbitColor = OrbitColorFor(state, _accent);
+        var targetOrbitColor = OrbitColorFor(state, _accent, limitBreakFull);
         _shownOrbitColor = _hasShownOrbitColor
             ? Vector4.Lerp(_shownOrbitColor, targetOrbitColor, colorLerp)
             : targetOrbitColor;
@@ -313,8 +345,8 @@ internal sealed class StatusCapsule
         var backingMin = IslandPanel.LastBackingMin;
         var backingMax = IslandPanel.LastBackingMax;
 
-        // 环绕光：沿胶囊整圈描边匀速转（运行与暂停同步当前 ACR 主题色，停止保持中性灰）。垫底矩形每帧取，所以胶囊拖到哪光跟到哪；描边在窗口内边距里，放开裁剪再画。
-        var orbit = OrbitFor(state);
+        // 环绕光：沿胶囊整圈描边匀速转（运行与暂停同步当前 ACR 主题色，停止保持中性灰；拖尾随极限技充能伸缩，充满转红）。垫底矩形每帧取，所以胶囊拖到哪光跟到哪；描边在窗口内边距里，放开裁剪再画。
+        var orbit = OrbitFor(state, limitBreakCharge);
         using (ClipRectScope.FullScreen(drawList))
         {
             UiFx.DrawOrbit(drawList, backingMin, backingMax, Radius * scale, _shownOrbitColor, time, orbit.PeriodSeconds, orbit.TailFraction, orbit.Comets, orbit.Intensity * (0.2f + 0.8f * stateSwitch));
@@ -337,8 +369,8 @@ internal sealed class StatusCapsule
         return true;
     }
 
-    // 快捷面板：起手、当前时间轴、浮层的显隐与锁定，以及进入全部设置。只在展开时绘制。
-    // 每行都是"标题在左、控件靠右"；起手一行只在 ACR 声明了名为 opener 的下拉项时出现。
+    // 快捷面板：ACR 选择、起手、当前时间轴、浮层的显隐与锁定，以及进入全部设置。只在展开时绘制。
+    // 每行都是"标题在左、控件靠右"；ACR 选择在 PvE / PvP 模式都可用，起手一行只在 ACR 声明了名为 opener 的下拉项时出现。
     private void DrawQuick()
     {
         if (_session is not { } session)
@@ -353,6 +385,25 @@ internal sealed class StatusCapsule
         var row = buttonHeight + QuickRowPadY * 2f * scale;
         var left = ImGui.GetCursorPosX() + QuickRowPadX * scale;
         var right = ImGui.GetContentRegionMax().X - QuickRowPadX * scale;
+
+        var rotationSnapshot = _rotationManager?.Snapshot;
+        var currentRotation = rotationSnapshot?.CurrentRotation;
+        var acrLabel = currentRotation is not null && IsRotationAvailable(currentRotation)
+            ? currentRotation.DisplayName
+            : App.Loc("combat.none"); // 无
+        ImGui.SetCursorPosX(left);
+        RowText(drawList, App.Loc("combat.capsule_acr"), UiColors.IslandText, row); // ACR
+        DrawSelectButton(
+            "##quick-acr",
+            acrLabel,
+            RotationPopupId,
+            _drawRotationOptions,
+            right,
+            row,
+            buttonHeight,
+            enabled: _rotationManager is not null,
+            scale,
+            App.Loc("combat.select_rotation")); // 选择当前 ACR
 
         if (SettingRows.FindOpener(session.Definition, out var openerIsSetting) is { } opener)
         {
@@ -501,6 +552,36 @@ internal sealed class StatusCapsule
                 session.SetSetting(opener.Key, value);
             else
                 session.SetControl(opener.Key, value);
+        }
+    }
+
+    private bool IsRotationAvailable(LoadedRotation rotation)
+    {
+        if (_rotationManager is not { } manager)
+            return false;
+        return manager.CurrentJob is { } job
+            && RotationManager.SupportsJob(rotation, job)
+            && manager.SupportsCurrentMode(rotation)
+            && !rotation.Rotation.Faulted;
+    }
+
+    // ACR 下拉选项：与旋转面板同一个过滤口径（当前职业 + 当前模式 + 加载未失败），PvE / PvP 都按当前模式列出可选 ACR。
+    private void DrawRotationOptions()
+    {
+        if (_rotationManager is not { } manager)
+            return;
+        var scale = ImGuiHelpers.GlobalScale;
+        using var spacing = UiLayout.WithItemSpacing(new Vector2(8f * scale, 4f * scale));
+        var snapshot = manager.Snapshot;
+        for (var index = 0; index < snapshot.LoadedRotations.Count; index++)
+        {
+            var rotation = snapshot.LoadedRotations[index];
+            if (!IsRotationAvailable(rotation))
+                continue;
+
+            var selected = string.Equals(rotation.Key, snapshot.CurrentRotationKey, StringComparison.OrdinalIgnoreCase);
+            if (UiSelect.Selectable($"{rotation.DisplayName}##{rotation.Key}", selected))
+                manager.SelectRotationByKey(rotation.Key);
         }
     }
 

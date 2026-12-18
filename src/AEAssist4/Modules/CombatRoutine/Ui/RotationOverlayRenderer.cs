@@ -41,6 +41,7 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
     private readonly IMemApiIcon _icons;
     private readonly IMemApiAction _action;
     private readonly IMemApiData? _data;
+    private readonly IMemApiCombat? _combat;
     private readonly IMemApiTargetOutline? _targetOutline;
     private readonly RotationManager? _rotationManager;
     private readonly RuntimePathLayout? _pathLayout;
@@ -88,7 +89,8 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         RuntimePathLayout? pathLayout = null,
         HostWindowSwitchboard? hostWindows = null,
         Configuration? configuration = null,
-        IMemApiData? data = null)
+        IMemApiData? data = null,
+        IMemApiCombat? combat = null)
     {
         _ui = ui;
         _dispatcher = dispatcher;
@@ -97,6 +99,7 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         _icons = icons;
         _action = action;
         _data = data;
+        _combat = combat;
         _targetOutline = targetOutline;
         _rotationManager = rotationManager;
         _pathLayout = pathLayout;
@@ -111,7 +114,7 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
             data);
         Func<OverlayLayout, bool> applyLayout = mutated => _ui.Current is { } session && ApplyImmediateLayout(session, mutated);
         _drawer = new SettingsDrawer(dispatcher, clock, BuildLayout, applyLayout, _hubWindow, hostWindows);
-        _capsule = new StatusCapsule(combatRoutine, _drawer, BuildLayout, applyLayout);
+        _capsule = new StatusCapsule(combatRoutine, _drawer, BuildLayout, applyLayout, _rotationManager, _combat);
     }
 
     public int Priority => UpdatePriorities.OverlayLayoutFlush;
@@ -809,9 +812,30 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         {
             // 胶囊开关：用短标签与 PillHeight 测量，开关两态的尺寸一致，避免切换抖动。
             OverlayItemRenderKind.Toggle => ChipToggle.MeasureScreen(displayLabel, layout.PillHeight),
+            // 下拉：按最长选项标签测量，切换选项时尺寸不变，避免浮层抖动。
+            OverlayItemRenderKind.Select => MeasureSelect(item, layout),
             _ => MeasureText(displayLabel, layout.PillHeight),
         };
     }
+
+    private static Vector2 MeasureSelect(OverlayItem item, OverlayLayout layout)
+    {
+        var widest = LocalizeLabel(item.LabelKey);
+        var widestWidth = ImGui.CalcTextSize(widest).X;
+        for (var index = 0; index < item.Options.Count; index++)
+        {
+            var label = LocalizeLabel(item.Options[index].LabelKey);
+            var width = ImGui.CalcTextSize(label).X;
+            if (width <= widestWidth)
+                continue;
+            widest = label;
+            widestWidth = width;
+        }
+        var measured = MeasureText(widest, layout.PillHeight);
+        return new Vector2(measured.X + SelectChevronWidth * ImGuiHelpers.GlobalScale, measured.Y);
+    }
+
+    private const float SelectChevronWidth = 18f;
 
     private static Vector2 MeasureText(string text, float minLogicalHeight)
     {
@@ -834,9 +858,61 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
                 else
                     DrawAction(session, item, cell);
                 return;
+            case OverlayItemRenderKind.Select:
+                DrawSelect(session, item, cell);
+                return;
             default:
                 return;
         }
+    }
+
+    private const string OverlaySelectPopupId = "##overlay-select";
+
+    // Popup 2 开关窗格：下拉控件——按钮显示当前选项，点开在按钮正下方弹出候选项列表，一次点选写回设置。
+    private void DrawSelect(IRotationUiSession session, OverlayItem item, Vector2 cell)
+    {
+        var currentKey = ReadSelectKey(session, item);
+        var label = $"{SelectOptionLabel(item, currentKey)} \u25BE";
+        if (ScaledButton.DrawSized(label, cell))
+            IslandPanel.OpenPopup(OverlaySelectPopupId);
+        ShowControlTooltip(session, item);
+        var min = ImGui.GetItemRectMin();
+        var max = ImGui.GetItemRectMax();
+        var below = new Vector2(min.X, max.Y + 4f * ImGuiHelpers.GlobalScale);
+        IslandPanel.Popup(OverlaySelectPopupId, below, () =>
+        {
+            var scale = ImGuiHelpers.GlobalScale;
+            using var spacing = UiLayout.WithItemSpacing(new Vector2(8f * scale, 4f * scale));
+            for (var index = 0; index < item.Options.Count; index++)
+            {
+                var option = item.Options[index];
+                var selected = string.Equals(option.Key, currentKey, StringComparison.Ordinal);
+                if (!UiSelect.Selectable($"{LocalizeLabel(option.LabelKey)}##{option.Key}", selected))
+                    continue;
+                session.SetControl(item.Key, SettingValue.FromOptionKey(option.Key));
+                IslandPanel.ClosePopup();
+            }
+        }, widthLogical: MathF.Max(120f, cell.X / ImGuiHelpers.GlobalScale), paddingLogical: 8f);
+    }
+
+    private static string? ReadSelectKey(IRotationUiSession session, OverlayItem item)
+    {
+        var read = session.Snapshot.Controls.Read(item.Key, SettingValueKind.OptionKey);
+        if (read.Kind == SettingReadStatus.Found && !string.IsNullOrEmpty(read.Value.Text))
+            return read.Value.Text;
+        if (!string.IsNullOrEmpty(item.DefaultOptionKey))
+            return item.DefaultOptionKey;
+        return item.Options.Count > 0 ? item.Options[0].Key : null;
+    }
+
+    private static string SelectOptionLabel(OverlayItem item, string? key)
+    {
+        for (var index = 0; index < item.Options.Count; index++)
+        {
+            if (string.Equals(item.Options[index].Key, key, StringComparison.Ordinal))
+                return LocalizeLabel(item.Options[index].LabelKey);
+        }
+        return key ?? string.Empty;
     }
 
     private void DrawAction(IRotationUiSession session, OverlayItem item, Vector2 cell)
@@ -1109,6 +1185,8 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
             {
                 ShortLabelKey = control.ShortLabelKey,
                 DescriptionKey = control.DescriptionKey,
+                Options = control.Options,
+                DefaultOptionKey = control.DefaultValue.Text,
             };
         }
         return items;
@@ -1288,6 +1366,10 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         public bool IsHotkey { get; } = isHotkey;
         internal FrameworkCombatToggle? FrameworkToggle { get; init; }
         public string? DescriptionKey { get; init; }
+        /// <summary>Select 控件的候选项（其它控件为空列表）。</summary>
+        public IReadOnlyList<UiOption> Options { get; init; } = [];
+        /// <summary>Select 控件未保存时的默认选项键。</summary>
+        public string? DefaultOptionKey { get; init; }
         public int RepeatDelayMs { get; init; }
         public int RepeatIntervalMs { get; init; }
         public string? IconFile { get; init; }

@@ -52,4 +52,12 @@ public interface IMemApiCombat
     /// 但 Boss 不都是假人。传 <c>null</c> 报 <c>false</c>；要区分"读不到"的调用方自己带可空标志
     /// （帧侧 <c>EntitySnapshot.IsDummy</c> 就是 <c>bool?</c>）。</summary>
     bool IsDummy(IBattleChara? chara);
+
+    // ── 极限技 ───────────────────────────────────────────────────────
+
+    /// <summary>极限技槽充能进度 (0~1)。按全部格数（<c>BarCount × BarUnits</c>）折算；
+    /// 不可读（脱离游戏进程、初始化窗口期）时返回 <c>0f</c>，不报乐观值。</summary>
+    float LimitBreakCharge();
+    /// <summary>极限技槽是否已充满（达到满格）。不可读时返回 <c>false</c>。</summary>
+    bool IsLimitBreakFull();
 }

@@ -104,4 +104,9 @@ public sealed class MockMemApiCombat(SimulatedCombatWorld world) : IMemApiCombat
     }
 
     public bool IsDummy(IBattleChara? chara) => chara is not null && chara.NameId == TrainingDummyNameId;
+
+    // 模拟世界没有极限技槽：按"未充满"报 0 / false，与真机不可读时的安全值一致。
+    public float LimitBreakCharge() => 0f;
+
+    public bool IsLimitBreakFull() => false;
 }

@@ -401,6 +401,7 @@
   "combat.launcher_disable_pvp": "禁用 PVP",
   "combat.capsule_pane_hotkeys": "热键面板",
   "combat.capsule_opener": "起手",
+  "combat.capsule_acr": "ACR",
   "combat.capsule_timeline": "当前时间轴",
   "combat.capsule_timeline_none": "未选择",
   "combat.capsule_timeline_empty": "这里没有可用的时间轴",

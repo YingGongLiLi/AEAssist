@@ -5,6 +5,7 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
+using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using Lumina.Excel.Sheets;
 
@@ -184,6 +185,39 @@ public sealed class MemApiCombat : IMemApiCombat
     }
 
     public bool IsDummy(IBattleChara? chara) => chara is not null && chara.NameId == TrainingDummyNameId;
+
+    // ── 极限技 ───────────────────────────────────────────────────────
+
+    // 极限技槽读数来自 LimitBreakController：BarCount 格、每格 BarUnits，CurrentUnits 为当前累积。
+    // Instance() 脱离游戏进程（无头测试 / 模拟器）抛 InvalidOperationException，统一收敛为 null，读不到报 0 / false。
+    public unsafe float LimitBreakCharge()
+    {
+        var controller = ReadableLimitBreakInstance();
+        if (controller == null) return 0f;
+        var maxUnits = (uint)controller->BarUnits * Math.Max((byte)1, controller->BarCount);
+        if (maxUnits == 0) return 0f;
+        return Math.Clamp(controller->CurrentUnits / (float)maxUnits, 0f, 1f);
+    }
+
+    public unsafe bool IsLimitBreakFull()
+    {
+        var controller = ReadableLimitBreakInstance();
+        if (controller == null || controller->BarUnits == 0) return false;
+        var maxUnits = (uint)controller->BarUnits * Math.Max((byte)1, controller->BarCount);
+        return controller->CurrentUnits >= maxUnits;
+    }
+
+    private static unsafe LimitBreakController* ReadableLimitBreakInstance()
+    {
+        try
+        {
+            return LimitBreakController.Instance();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
 
     // 游戏表那一半判定只跟 BaseId 有关，按 BaseId 记一份：帧快照要对每个实体问一次，
     // 每个实体一次 sheet 查询、每帧几百次，不记就等于每帧几百次表查询。

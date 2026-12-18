@@ -19,7 +19,7 @@ namespace AEAssist4.OnlineData;
 // 在线数据中心页面。同步状态取自后台快照，排序、筛选和本地名称只在列表变化时更新。
 [Module]
 internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeRecorder recorder, IMemApiData gameData,
-    Configuration configuration, IDalamudPluginInterface pluginInterface, IClock clock) : IModule
+    IMemApiDuty duty, Configuration configuration, IDalamudPluginInterface pluginInterface, IClock clock) : IModule
 {
     private const string AeAssistResourcesPageRoot = "https://github.com/AEAssistDev/Resources/blob/main/";
     private readonly OnlineDataListView _aoeActions = new(gameData.GetActionName);
@@ -85,13 +85,27 @@ internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeReco
 
     private void DrawStatuses()
     {
-        string[] labels =
-        [
-            App.Loc("online_data.invincible_status"), // 无敌状态
-            App.Loc("online_data.no_casting_status"), // 停手状态
-            App.Loc("online_data.pvp_status") // PvP 状态
-        ];
-        _statusSource = DrawSourcePicker("##OnlineStatusSource", labels, _statusSource);
+        // PvP 状态名单只在 PvP 模式下出现；PvE 模式恢复原来的两项选择（无敌状态 / 停手状态）。
+        if (duty.IsPvP())
+        {
+            string[] labels =
+            [
+                App.Loc("online_data.invincible_status"), // 无敌状态
+                App.Loc("online_data.no_casting_status"), // 停手状态
+                App.Loc("online_data.pvp_status") // PvP 状态
+            ];
+            _statusSource = DrawSourcePicker("##OnlineStatusSource", labels, Math.Clamp(_statusSource, 0, labels.Length - 1));
+        }
+        else
+        {
+            var showNoCasting = _statusSource == 1;
+            showNoCasting = DrawSourcePicker(
+                "##OnlineStatusSource",
+                App.Loc("online_data.invincible_status"), // 无敌状态
+                App.Loc("online_data.no_casting_status"), // 停手状态
+                showNoCasting);
+            _statusSource = showNoCasting ? 1 : 0;
+        }
 
         switch (_statusSource)
         {
@@ -103,7 +117,7 @@ internal sealed class OnlineDataModule(OnlineDataCenter dataCenter, EnemyAoeReco
                     _noCastingStatuses.Draw(OnlineDataCenter.NoCastingStatusFile, table);
                 break;
             }
-            case 2:
+            case 2 when duty.IsPvP():
                 DrawBuiltinPvpStatuses();
                 break;
             default:

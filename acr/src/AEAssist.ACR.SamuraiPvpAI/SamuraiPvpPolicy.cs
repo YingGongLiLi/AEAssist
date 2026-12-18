@@ -518,7 +518,7 @@ internal sealed class SamuraiPvpPolicy
             _log.Info(
                 $"SamuraiPvp smite diag: target={candidate.Target.ObjectId} hp={targetHp}% dist={candidate.Distance:0.0} "
                 + $"current={ctx.Frame.CurrentTarget.ObjectId ?? 0} role={RoleSelectionStatus(ctx.Frame)} "
-                + $"auto={SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoSmite, true)} "
+                + $"auto={SamuraiPvpSettings.IsRoleActionEnabled(ctx.Context, SamuraiPvpSettings.RoleActionSmite)} "
                 + $"useContainer={ctx.UseRoleActionContainer} "
                 + $"container={DescribeAction(ctx.Frame, RoleActionContainer.Key)} "
                 + $"smite={DescribeAction(ctx.Frame, Smite.Key)} "
@@ -532,7 +532,7 @@ internal sealed class SamuraiPvpPolicy
             _log.Info(
                 $"SamuraiPvp smite none: lowEnemyHp={lowHp}% dist={lowDistance:0.0} "
                 + $"current={ctx.Frame.CurrentTarget.ObjectId ?? 0} role={RoleSelectionStatus(ctx.Frame)} "
-                + $"auto={SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoSmite, true)} "
+                + $"auto={SamuraiPvpSettings.IsRoleActionEnabled(ctx.Context, SamuraiPvpSettings.RoleActionSmite)} "
                 + $"useContainer={ctx.UseRoleActionContainer} "
                 + $"container={DescribeAction(ctx.Frame, RoleActionContainer.Key)} "
                 + $"smite={DescribeAction(ctx.Frame, Smite.Key)} "

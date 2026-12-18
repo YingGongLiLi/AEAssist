@@ -303,6 +303,27 @@ public sealed class IslandFxTests
         Assert.Equal(UiColors.IslandStopped, StatusCapsule.OrbitColorFor(CombatControlState.Stopped, accentB));
     }
 
+    // 外圈环绕光同时表示极限技充能：拖尾与亮度随充能进度增长，充满时整圈转红。
+    [Fact]
+    public void CapsuleOrbitMarksLimitBreakChargeAndTurnsRedWhenFull()
+    {
+        var empty = StatusCapsule.OrbitFor(CombatControlState.Running, 0f);
+        var half = StatusCapsule.OrbitFor(CombatControlState.Running, 0.5f);
+        var full = StatusCapsule.OrbitFor(CombatControlState.Running, 1f);
+
+        Assert.True(empty.TailFraction < half.TailFraction);
+        Assert.True(half.TailFraction < full.TailFraction);
+        Assert.True(empty.Intensity < half.Intensity);
+        Assert.True(half.Intensity < full.Intensity);
+        Assert.Equal(StatusCapsule.OrbitFor(CombatControlState.Running), full);
+
+        var accent = new Vector4(0.25f, 0.72f, 0.58f, 1f);
+        Assert.Equal(UiColors.Error, StatusCapsule.OrbitColorFor(CombatControlState.Running, accent, limitBreakFull: true));
+        Assert.Equal(UiColors.Error, StatusCapsule.OrbitColorFor(CombatControlState.Stopped, accent, limitBreakFull: true));
+        Assert.Equal(accent, StatusCapsule.OrbitColorFor(CombatControlState.Running, accent, limitBreakFull: false));
+        Assert.Equal(UiColors.IslandStopped, StatusCapsule.OrbitColorFor(CombatControlState.Stopped, accent, limitBreakFull: false));
+    }
+
     // 线性过渡：每帧走固定的一步，不越过目标；时长为 0 时直接到位。
     [Fact]
     public void ATransitionMovesAtAConstantPaceAndNeverOvershoots()

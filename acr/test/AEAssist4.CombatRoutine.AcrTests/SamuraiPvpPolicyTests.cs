@@ -130,6 +130,33 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void DeadFrameProducesNoPvpDecision()
+    {
+        // 死亡帧不应产出任何动作决策：宿主 gate 虽会拦真实提交，但 ACR 仍逐帧提交连击/冲刺，
+        // 被宿主以 ActionUnavailable/TimedOut 拒绝（实测死亡帧 suppressed 计数飙升）。
+        var actions = new[]
+        {
+            State(Yukikaze, YukikazeId),
+            State(Chiten, ChitenId),
+            State(Dash, DashId),
+        };
+        var alive = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions: actions);
+        var dead = alive with { Player = alive.Player with { IsDead = true } };
+
+        Assert.False(SamuraiPvpTargeting.CanRunPvpRotation(dead));
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Gcd(dead, new ResolverContext(1, default), out _).Outcome);
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Ogcd(dead, new ResolverContext(1, default), out _).Outcome);
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Pull(dead, new ResolverContext(1, default), out _).Outcome);
+
+        // 存活帧仍正常出手，确认短路只针对死亡帧。
+        Assert.True(SamuraiPvpTargeting.CanRunPvpRotation(alive));
+        Assert.Equal(ResolverOutcome.Execute, policy.Gcd(alive, new ResolverContext(1, default), out _).Outcome);
+    }
+
+    [Fact]
     public void TrainingDummyIsNotPvpTargetOutsidePvpArea()
     {
         var dummy = TrainingDummy(EnemyA, new Vector3(3, 0, 0));
@@ -219,10 +246,12 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
-    public void GcdSkipsReadableCastsWhenSurroundedToKeepMovementFree()
+    public void GcdSkipsOgiCastWhenSurroundedButAllowsHealthyTendoCombo()
     {
-        // 被围（≥3 敌）时读条技会被钉在原地 1.5 秒：奥义斩浪本体与天道雪月花都不起手，
-        // 把走位权交还玩家；单人/两人时保持原样正常读条。
+        // 被围（≥3 敌）时读条技会被钉在原地 1.5 秒：
+        //   - 奥义斩浪是纯输出，被围一律不起手，把走位权交还玩家；
+        //   - 天道雪月花是明镜连招唯一起手（41454→41455），proc 窗口有限且战场几乎全程被围，
+        //     一刀切禁读会让整场 0 次天道。只要玩家停稳、血量健康就允许搏连招；血量危险才让位保命。
         var policy = new SamuraiPvpPolicy();
         var crowd = new[]
         {
@@ -231,20 +260,31 @@ public sealed class SamuraiPvpPolicyTests
             EnemyPlayer(EnemyC, new Vector3(0, 0, 5)),
         };
 
-        var tendoCrowded = BuildFrame(
-            enemies: crowd,
-            statuses: [SelfStatus(TendoProcStatusId)],
-            actions: [State(MeikyoFinisher, MeikyoFinisherId)]);
-        Assert.Equal(
-            ResolverOutcome.NoDecision,
-            policy.Gcd(tendoCrowded, new ResolverContext(1, default), out _).Outcome);
-
         var ogiCrowded = BuildFrame(
             enemies: crowd,
             actions: [State(OgiNamikiri, OgiNamikiriId)]);
         Assert.Equal(
             ResolverOutcome.NoDecision,
             policy.Gcd(ogiCrowded, new ResolverContext(1, default), out _).Outcome);
+
+        // 被围但血量健康：天道照常读条（默认满血）。
+        var tendoCrowdedHealthy = BuildFrame(
+            enemies: crowd,
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)]);
+        Assert.Equal(
+            MeikyoFinisher.Key,
+            policy.Gcd(tendoCrowdedHealthy, new ResolverContext(1, default), out _).Intent.ActionKey);
+
+        // 被围且血量危险：站桩读条等于送人头，仍不起手。
+        var tendoCrowdedLowHp = BuildFrame(
+            enemies: crowd,
+            selfHp: 20_000,
+            statuses: [SelfStatus(TendoProcStatusId)],
+            actions: [State(MeikyoFinisher, MeikyoFinisherId)]);
+        Assert.Equal(
+            ResolverOutcome.NoDecision,
+            policy.Gcd(tendoCrowdedLowHp, new ResolverContext(1, default), out _).Outcome);
 
         // 只有一名敌人时照常读条，避免把正常输出也误伤掉。
         var tendoSolo = BuildFrame(

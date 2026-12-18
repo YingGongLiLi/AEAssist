@@ -134,6 +134,10 @@ internal static class SamuraiPvpTargeting
     /// </summary>
     public static bool CanRunPvpRotation(ICombatFrame frame) =>
         IsPvpSamurai(frame)
+        // 死亡帧不再产出任何动作决策：宿主的 executionGate 虽会拦下真实提交，但 ACR 仍会逐帧提交
+        // 连击/能力技并被宿主以 ActionUnavailable/TimedOut 拒绝（实测死亡帧 suppressed 计数飙升）。
+        // 从帧快照的死亡标记直接短路，Gcd/Ogcd/选敌三处共用此入口，一处生效全线止噪。
+        && frame.Player.IsDead != true
         && (frame.Encounter.InCombat == true
             || (frame.Encounter.DutyState == DutyState.InProgress
                 && frame.Encounter.IsDutyStarted != false));

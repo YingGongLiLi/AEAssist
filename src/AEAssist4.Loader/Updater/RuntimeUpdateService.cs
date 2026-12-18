@@ -864,11 +864,17 @@ internal sealed class RuntimeUpdateService : IDisposable
 
             var stdout = await stdoutTask.ConfigureAwait(false);
             var stderr = await stderrTask.ConfigureAwait(false);
-            var tail = TailLines((stdout + Environment.NewLine + stderr).Trim(), 8);
             if (process.ExitCode == 0)
-                _updateLog.Info("PvP auto-merge: completed. " + tail);
+            {
+                // 后台静默：成功时不再把脚本输出 tail 写进更新日志，避免每小时循环刷屏；
+                // 完整过程仍在脚本自己的 sync-<stamp>.log 与 last-result.json 里，冲突另有备份目录。
+                _updateLog.Info("PvP auto-merge: ok");
+            }
             else
+            {
+                var tail = TailLines((stdout + Environment.NewLine + stderr).Trim(), 8);
                 _updateLog.Warn($"PvP auto-merge: exit code {process.ExitCode}. {tail}");
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -897,6 +903,8 @@ internal sealed class RuntimeUpdateService : IDisposable
         psi.ArgumentList.Add("-File");
         psi.ArgumentList.Add(script);
         psi.ArgumentList.Add("-NoTests");
+        // 后台静默：不写控制台（窗口本就隐藏），脚本输出仍捕获用于失败诊断，成功时 loader 不记 tail。
+        psi.ArgumentList.Add("-Quiet");
         // 让重载器只挑运行本 loader 的游戏进程对应的 bridge（多开时避免 reload 错客户端）。
         psi.ArgumentList.Add("-GamePid");
         psi.ArgumentList.Add(Environment.ProcessId.ToString());

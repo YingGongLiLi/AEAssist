@@ -965,6 +965,7 @@ internal sealed class SamuraiPvpPolicy
     {
         matchedRuleId = null;
         if (!SamuraiPvpTargeting.IsPvpSamurai(frame)
+            || frame.Player.IsDead == true
             || SamuraiPvpTargeting.InPvpCombat(frame)
             || IsDefensiveHold(frame))
         {

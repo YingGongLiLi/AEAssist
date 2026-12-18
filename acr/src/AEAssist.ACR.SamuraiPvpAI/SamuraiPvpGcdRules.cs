@@ -24,6 +24,9 @@ internal static class SamuraiPvpGcdRules
     // 是瞬发跟进技，不受此限制。
     private const int CastCrowdEnemies = 3;
 
+    // 被围时天道雪月花的血量下限：低于等于该值站桩读条等于送人头，让位保命链；高于该值允许搏连招。
+    private const int MeikyoCastMinHpPercent = 55;
+
     private static bool Surrounded(in SamuraiPvpGcdContext ctx) =>
         CountNearbyEnemies(ctx.Frame, NearbyEnemyRadius) >= CastCrowdEnemies;
 
@@ -56,8 +59,12 @@ internal static class SamuraiPvpGcdRules
             // 实战中天道 proc 在起手瞬间就被消耗，读条一旦被移动打断整套明镜连招（41454→41455）直接作废。
             if (ctx.Frame.Player.IsMoving == true || ctx.CastBackoff || ctx.Frame.HoldCasts)
                 return ResolverResult.NoDecision;
-            // 被围时不锁读条：天道雪月花 1.5 秒读条期间会被钉在原地，放不出来就别起手。
-            if (Surrounded(in ctx))
+            // 被围读条：天道雪月花是明镜连招的唯一起手（41454→41455），proc 窗口约 15 秒且全场都在被围，
+            // 若被围一刀切禁读，整场 41454 会一次都打不出来（实测一场 19 分钟 0 次）。
+            // 这里改为：只要玩家已停稳（上方 IsMoving/CastUnstable 已保证）且血量健康，被围也允许读条；
+            // 只有血量掉到危险线（站桩读条等于送人头）时才让位保命链。奥义斩浪是纯输出，仍保留被围禁读。
+            if (Surrounded(in ctx)
+                && (FrameQuery.HpPercent(ctx.Frame.Player) ?? 100) <= MeikyoCastMinHpPercent)
                 return ResolverResult.NoDecision;
             if (!ReadyHostile(ctx.Frame, MeikyoFinisher, target, distance, OgiRange, out _))
                 return ResolverResult.NoDecision;

@@ -89,6 +89,47 @@ public sealed class SamuraiPvpPolicyTests
     }
 
     [Fact]
+    public void PvpDutyWaitingToStartOnlySprints()
+    {
+        // 进场候场阶段（DutyState=InProgress 但 IsDutyStarted=false）：宿主已给「进行中」标记，
+        // 但服务器还没开放技能，此时不能按脱战接敌口径空放地天/奥义斩浪（实测每 200ms 重提到 TimedOut）。
+        // 只保留自动冲刺；正式开局后（IsDutyStarted=true）脱战接敌仍然生效。
+        var actions = new[]
+        {
+            State(Yukikaze, YukikazeId),
+            State(Chiten, ChitenId),
+            State(Dash, DashId),
+        };
+        var frame = BuildFrame(
+            enemies: [EnemyPlayer(EnemyA, new Vector3(3, 0, 0))],
+            actions: actions,
+            inCombat: false);
+        var staging = frame with
+        {
+            Encounter = frame.Encounter with { DutyState = DutyState.InProgress, IsDutyStarted = false },
+        };
+        Assert.False(SamuraiPvpTargeting.CanRunPvpRotation(staging));
+        var policy = new SamuraiPvpPolicy();
+        Assert.Equal(ResolverOutcome.NoDecision, policy.Gcd(staging, new ResolverContext(1, default), out _).Outcome);
+        // oGCD 通道在候场阶段同样只走 sprint-only 分支（与 Pull 一致），不会放地天/残心/斩铁剑。
+        var sprintOnly = policy.Ogcd(staging, new ResolverContext(1, default), out var sprintRule);
+        Assert.Equal(ResolverOutcome.Execute, sprintOnly.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, sprintRule);
+        Assert.Equal(Dash.Key, sprintOnly.Intent.ActionKey);
+
+        var pull = policy.Pull(staging, new ResolverContext(1, default), out var pullRule);
+        Assert.Equal(ResolverOutcome.Execute, pull.Outcome);
+        Assert.Equal(SamuraiPvpOgcdRules.RuleSprint, pullRule);
+        Assert.Equal(Dash.Key, pull.Intent.ActionKey);
+
+        var started = staging with { Encounter = staging.Encounter with { IsDutyStarted = true } };
+        Assert.True(SamuraiPvpTargeting.CanRunPvpRotation(started));
+        var engagedResult = policy.Gcd(started, new ResolverContext(1, default), out var engagedRule);
+        Assert.Equal(ResolverOutcome.Execute, engagedResult.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleCombo, engagedRule);
+    }
+
+    [Fact]
     public void TrainingDummyIsNotPvpTargetOutsidePvpArea()
     {
         var dummy = TrainingDummy(EnemyA, new Vector3(3, 0, 0));

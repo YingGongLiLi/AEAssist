@@ -168,29 +168,14 @@ internal static class SamuraiPvpOgcdRules
         return OgcdSelfIdle(Meikyo);
     }
 
-    // PvP 防御（29054 / 29735）是 4 秒 99% 减伤，但防御期间角色被锁在原地不能移动。
-    // 用户明确要求「被围时别卡我移动，让我走」：玩家正在走位或正在脱离敌群时不主动开防御，
-    // 否则等于把人钉在人堆里挨打。站定且被围时仍保留防御保命，避免直接暴毙。
-    private static bool CanAutoGuard(in SamuraiPvpOgcdContext ctx)
-    {
-        if (ctx.Frame.Player.IsMoving == true)
-            return false;
-        if (ctx.Movement == SamuraiPvpMovementState.Retreating && ctx.NearbyEnemies >= 2)
-            return false;
-        return true;
-    }
-
     // 2. 自动防御（29054 / 29735）：开启 4 秒 99% 减伤；防御期间由策略暂停其它动作。
     //    触发口径：生命 ≤55%（身边有敌人）；生命 ≤70% 且（周围 ≥2 敌人 或 自愈不可用）；或短时间掉血 ≥15% 且生命 ≤75%。
     //    最后一条针对上一局"满血被一轮爆发直接带走、单帧跨过原 45% 阈值"的情况：掉血过快时不再等低血量。
-    //    移动中/后撤中被围时由 CanAutoGuard 拦截，把走位权交还给玩家。
     private static ResolverResult EvaluateGuard(in SamuraiPvpOgcdContext ctx)
     {
         if (!SettingQuery.ReadBoolOrDefault(ctx.Context, SamuraiPvpSettings.AutoGuard, true))
             return ResolverResult.NoDecision;
         if (ctx.NearbyEnemies < 1)
-            return ResolverResult.NoDecision;
-        if (!CanAutoGuard(in ctx))
             return ResolverResult.NoDecision;
         var hp = ctx.HpPercent;
         var burst = hp is <= GuardBurstHpPercent && ctx.RecentHpDropPercent >= GuardBurstDropPercent;
@@ -354,8 +339,7 @@ internal static class SamuraiPvpOgcdRules
         // 第一步的常规"开防御"由 RuleGuard 处理（保持原有阈值与优先级）；
         // 斩铁剑刚落地且仍在敌阵时，即使没有防御历史也从这条自保链接手开防御。
         if (guardSince == 0 && !guardActive && leapingAt is not null
-            && (CountNearbyEnemies(frame, SelfSaveCrowdRadius) >= 2 || hpCritical)
-            && CanAutoGuard(in ctx))
+            && (CountNearbyEnemies(frame, SelfSaveCrowdRadius) >= 2 || hpCritical))
         {
             if (ReadySelf(frame, Guard))
                 return OgcdSelfIdle(Guard);

@@ -513,8 +513,7 @@ internal sealed class SamuraiPvpPolicy
             smiteTarget: null,
             smiteDistance: null,
             hasPurifyableDebuff: SamuraiPvpTargeting.HasPurifyableDebuff(frame),
-            useRoleActionContainer: false,
-            movement: _spatial.Update(frame).Movement);
+            useRoleActionContainer: false);
         return SamuraiPvpOgcdRules.TryEvaluateSelfSave(in ctx, out _, out _);
     }
 

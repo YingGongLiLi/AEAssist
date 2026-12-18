@@ -214,6 +214,7 @@ public sealed partial class RotationUiService
         SectionKey = x.SectionKey,
         DiscardUnknownListOptionsOnLoad = x.DiscardUnknownListOptionsOnLoad,
         ShortLabelKey = x.ShortLabelKey,
+        HostPageKey = x.HostPageKey,
     };
     private static bool DependenciesMatch(IReadOnlyList<UiDependency> dependencies, IReadOnlyDictionary<string, SettingValue> controls, IReadOnlyDictionary<string, SettingValue> settings)
     {

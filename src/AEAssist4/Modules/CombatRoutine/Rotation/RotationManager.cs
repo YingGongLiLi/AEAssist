@@ -50,6 +50,8 @@ public sealed class RotationManager : IDisposable
     private readonly ILocalization _localization;
     private readonly IServiceProvider _services;
     private readonly IMemApiDuty? _duty;
+    // PvP 模式状态来源：加载启动后立即检测、切区事件驱动；DI 未注册时回退逐帧直接询问 IMemApiDuty。
+    private readonly PvpModeService? _pvpMode;
     private LoadedRotation? _currentRotation;
     private JobId? _observedJob;
     private bool _observedPvp;
@@ -69,6 +71,7 @@ public sealed class RotationManager : IDisposable
         _configuration = configuration;
         _services = services;
         _duty = services.GetService(typeof(IMemApiDuty)) as IMemApiDuty;
+        _pvpMode = services.GetService(typeof(PvpModeService)) as PvpModeService;
         _timeline = timeline;
         AcrRootDirectory = pathLayout?.AcrRootDirectory ?? ResolveAcrRootDirectory(pluginInterface);
     }
@@ -101,6 +104,8 @@ public sealed class RotationManager : IDisposable
     }
     public void ProcessFrameRequests()
     {
+        // 切区事件与启动检测之外每帧再兜底刷新一次：区域标志可能晚于 TerritoryChanged 才更新。
+        _pvpMode?.Refresh();
         UpdateRotationForJob();
         ExitWhenFaulted();
     }
@@ -182,7 +187,7 @@ public sealed class RotationManager : IDisposable
 
     public bool SupportsCurrentMode(LoadedRotation rotation) => SupportsMode(rotation, CurrentPvpMode());
 
-    private bool CurrentPvpMode() => _duty?.IsPvP() ?? _combatRoutine.IsPvpArea;
+    private bool CurrentPvpMode() => _pvpMode?.IsPvpMode ?? _duty?.IsPvP() ?? _combatRoutine.IsPvpArea;
 
     public void ReloadAll()
     {

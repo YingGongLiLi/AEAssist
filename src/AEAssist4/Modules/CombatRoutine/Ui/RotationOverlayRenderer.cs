@@ -800,7 +800,7 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         ImGui.GetWindowDrawList().AddRectFilled(ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), ImGui.GetColorU32(UiColors.IslandBorder));
     }
 
-    private static Vector2 MeasureItem(OverlayItem item, OverlayLayout layout)
+    private Vector2 MeasureItem(OverlayItem item, OverlayLayout layout)
     {
         if (item.IsHotkey)
         {
@@ -818,7 +818,7 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         };
     }
 
-    private static Vector2 MeasureSelect(OverlayItem item, OverlayLayout layout)
+    private Vector2 MeasureSelect(OverlayItem item, OverlayLayout layout)
     {
         var widest = SelectButtonLabel(item, null);
         var widestWidth = ImGui.CalcTextSize(widest).X;
@@ -859,7 +859,7 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
                     DrawAction(session, item, cell);
                 return;
             case OverlayItemRenderKind.Select:
-                DrawSelect(session, item, cell);
+                DrawSelect(session, item, cell, layout.AccentColor);
                 return;
             default:
                 return;
@@ -868,12 +868,14 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
 
     private const string OverlaySelectPopupId = "##overlay-select";
 
-    // Popup 2 开关窗格：下拉控件——按钮显示当前选项，点开在按钮正下方弹出候选项列表，一次点选写回设置。
-    private void DrawSelect(IRotationUiSession session, OverlayItem item, Vector2 cell)
+    // Popup 2 开关窗格：下拉控件——按钮显示「标题(当前选项)」，点开在按钮正下方弹出候选项列表，一次点选写回设置。
+    // 选中项不是关闭项时按钮按启用着色（与开关胶囊一致），「跟随当前状态」选项按命中状态显示实际技能名。
+    private void DrawSelect(IRotationUiSession session, OverlayItem item, Vector2 cell, double[] accent)
     {
         var currentKey = ReadSelectKey(session, item);
         var label = $"{SelectButtonLabel(item, currentKey)} \u25BE";
-        if (ScaledButton.DrawSized(label, cell))
+        var clicked = DrawSelectButton(label, cell, SelectIsEnabled(item, currentKey), accent);
+        if (clicked)
             IslandPanel.OpenPopup(OverlaySelectPopupId);
         ShowControlTooltip(session, item);
         var min = ImGui.GetItemRectMin();
@@ -887,12 +889,40 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
             {
                 var option = item.Options[index];
                 var selected = string.Equals(option.Key, currentKey, StringComparison.Ordinal);
-                if (!UiSelect.Selectable($"{LocalizeLabel(option.LabelKey)}##{option.Key}", selected))
+                if (!UiSelect.Selectable($"{SelectListLabel(item, option)}##{option.Key}", selected))
                     continue;
                 session.SetControl(item.Key, SettingValue.FromOptionKey(option.Key));
                 IslandPanel.ClosePopup();
             }
         }, widthLogical: MathF.Max(120f, cell.X / ImGuiHelpers.GlobalScale), paddingLogical: 8f);
+    }
+
+    private static bool DrawSelectButton(string label, Vector2 cell, bool enabled, double[] accent)
+    {
+        if (!enabled)
+            return ScaledButton.DrawSized(label, cell);
+        var fill = UiColors.ReadableFill(OverlayItemHelper.ToVector4(accent) with { W = 1f }, out var textColor);
+        using var buttonPush = UiColors.Push(ImGuiCol.Button, fill);
+        using var hoverPush = UiColors.Push(ImGuiCol.ButtonHovered, UiColors.ScaleRgb(fill, 1.06f, 1f));
+        using var activePush = UiColors.Push(ImGuiCol.ButtonActive, UiColors.ScaleRgb(fill, 0.88f, 1f));
+        using var inkPush = UiColors.Push(ImGuiCol.Text, textColor);
+        return ScaledButton.DrawSized(label, cell);
+    }
+
+    // 同组声明了「关闭」项时：当前选项不是关闭项就算启用（红色强调），未声明关闭项的下拉不套开关配色。
+    private static bool SelectIsEnabled(OverlayItem item, string? key)
+    {
+        var hasOffOption = false;
+        var selectedOff = false;
+        for (var index = 0; index < item.Options.Count; index++)
+        {
+            var option = item.Options[index];
+            if (option.IsOff)
+                hasOffOption = true;
+            if (string.Equals(option.Key, key, StringComparison.Ordinal))
+                selectedOff = option.IsOff;
+        }
+        return hasOffOption && !selectedOff;
     }
 
     private static string? ReadSelectKey(IRotationUiSession session, OverlayItem item)
@@ -905,18 +935,41 @@ public sealed class RotationOverlayRenderer : IFrameworkUpdate, IUiOverlayRender
         return item.Options.Count > 0 ? item.Options[0].Key : null;
     }
 
-    private static string SelectOptionLabel(OverlayItem item, string? key)
+    // 跟随当前状态选项实际命中的同组选项；未命中或本选项不是跟随项时返回 null。
+    private string? ResolveFollowedOption(OverlayItem item, UiOption option)
+    {
+        if (!option.FollowsActiveStatus || _combat is null)
+            return null;
+        for (var index = 0; index < item.Options.Count; index++)
+        {
+            var candidate = item.Options[index];
+            if (candidate.ActiveStatusId != 0 && _combat.HasSelfStatus(candidate.ActiveStatusId))
+                return LocalizeLabel(candidate.LabelKey);
+        }
+        return null;
+    }
+
+    // 按钮上的选项名：跟随项命中时直接显示命中的技能名（标题已经写明是「专用职能技能」），列表里保留「自动(技能)」区分。
+    private string SelectOptionLabel(OverlayItem item, string? key)
     {
         for (var index = 0; index < item.Options.Count; index++)
         {
-            if (string.Equals(item.Options[index].Key, key, StringComparison.Ordinal))
-                return LocalizeLabel(item.Options[index].LabelKey);
+            var option = item.Options[index];
+            if (!string.Equals(option.Key, key, StringComparison.Ordinal))
+                continue;
+            return ResolveFollowedOption(item, option) ?? LocalizeLabel(option.LabelKey);
         }
         return key ?? string.Empty;
     }
 
+    private string SelectListLabel(OverlayItem item, UiOption option)
+    {
+        var label = LocalizeLabel(option.LabelKey);
+        return ResolveFollowedOption(item, option) is { } followed ? $"{label}({followed})" : label;
+    }
+
     // 开关窗格里的下拉按钮显示「标题(当前选项)」——单看选项名不知道在选什么，用括号承接而不是等号。
-    private static string SelectButtonLabel(OverlayItem item, string? key)
+    private string SelectButtonLabel(OverlayItem item, string? key)
     {
         var title = LocalizeLabel(item.LabelKey);
         var option = SelectOptionLabel(item, key);

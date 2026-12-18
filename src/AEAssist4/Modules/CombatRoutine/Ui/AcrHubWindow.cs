@@ -291,8 +291,11 @@ internal sealed class AcrHubWindow
             UiLayout.Spacer();
         }
 
-        var hasControls = session.Definition.Controls.Count > 0;
-        var hasSettings = session.Definition.Settings.Count > 0;
+        // 归属宿主页面的控件由宿主页面呈现，ACR 总览设置页不再重复列出。
+        var controls = AcrComponentRenderer.AcrSettingsDefinitions(session.Definition.Controls);
+        var settings = AcrComponentRenderer.AcrSettingsDefinitions(session.Definition.Settings);
+        var hasControls = controls.Count > 0;
+        var hasSettings = settings.Count > 0;
         if (!hasControls && !hasSettings)
         {
             UiText.Disabled(App.Loc("combat.hub_settings_empty")); // 当前 ACR 未声明可配置项。
@@ -303,7 +306,7 @@ internal sealed class AcrHubWindow
         {
             AcrComponentRenderer.DrawComponentsInCards(
                 session,
-                session.Definition.Controls,
+                controls,
                 settings: false,
                 _dispatcher,
                 "hub-controls",
@@ -315,7 +318,7 @@ internal sealed class AcrHubWindow
         {
             AcrComponentRenderer.DrawComponentsInCards(
                 session,
-                session.Definition.Settings,
+                settings,
                 settings: true,
                 _dispatcher,
                 "hub-settings",

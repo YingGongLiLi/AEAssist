@@ -29,6 +29,35 @@ public sealed class OnlineDataCenter(IDalamudPluginInterface pluginInterface) : 
         3181, 3186, 3188, 3199, 3200, 3210, 3221, 3224, 3234, 3235, 3236, 3248, 3673, 3686, 3687, 4096,
         4097, 4114, 4115, 4117, 4294, 4295, 4304, 4316, 4320, 4330, 4477, 4479, 4481, 5531
     ];
+    // PvP 状态分类（内置在 Core 中，仅本地查看，不走在线同步）。
+    // 减伤：含 Chiten、Rampart、Guard 等 26 个状态。
+    internal static ImmutableHashSet<uint> BuiltinPvpDamageReductionStatus { get; } =
+    [
+        1240, 1241, 1415, 1452, 1978, 2052, 2178, 2282, 3037, 3052, 3054, 3088, 3093,
+        3162, 3188, 3210, 3224, 3673, 4096, 4117, 4295, 4304, 4316, 4320, 4479, 5531
+    ];
+    // 护盾 / 挡伤：39 个状态。
+    internal static ImmutableHashSet<uint> BuiltinPvpBarrierStatus { get; } =
+    [
+        1308, 2011, 2861, 2865, 2869, 2870, 3026, 3031, 3047, 3048, 3049, 3050, 3086,
+        3087, 3097, 3098, 3100, 3109, 3110, 3111, 3156, 3164, 3173, 3181, 3186, 3199,
+        3200, 3221, 3234, 3235, 3236, 3686, 3687, 4097, 4114, 4115, 4294, 4330, 4481
+    ];
+    // 免控：9 个状态。
+    internal static ImmutableHashSet<uint> BuiltinPvpControlImmunityStatus { get; } =
+    [
+        1303, 1320, 3054, 3096, 3143, 3248, 3673, 4096, 4477
+    ];
+    // 无敌 / 免死：7 个状态。
+    internal static ImmutableHashSet<uint> BuiltinPvpInvincibleStatus { get; } =
+    [
+        394, 895, 1302, 3039, 3118, 3119, 3180
+    ];
+    // PvP 控制状态（可被净化解除的异常）：眩晕、加重、止步、沉默、睡眠、冻结、自然的奇迹。
+    internal static ImmutableHashSet<uint> BuiltinPvpControlStatus { get; } =
+    [
+        1343, 1344, 1345, 1347, 1348, 3219, 3085
+    ];
     internal const string MultiHitSharedVfxFile = "MultiHitSharedVfx.json";
     internal const string SharedDamageVfxFile = "SharedDamageVfx.json";
     internal const string SpreadDamageVfxFile = "SpreadDamageVfx.json";
@@ -68,6 +97,21 @@ public sealed class OnlineDataCenter(IDalamudPluginInterface pluginInterface) : 
 
     /// <summary>PvP 减伤、护盾、免控与无敌状态 ID。内置在 Core 中，不联网同步。</summary>
     public IReadOnlySet<uint> PvpStatus => BuiltinPvpStatus;
+
+    /// <summary>PvP 减伤状态 ID（内置名单，仅本地查看）。</summary>
+    public IReadOnlySet<uint> PvpDamageReductionStatus => BuiltinPvpDamageReductionStatus;
+
+    /// <summary>PvP 护盾 / 挡伤状态 ID（内置名单，仅本地查看）。</summary>
+    public IReadOnlySet<uint> PvpBarrierStatus => BuiltinPvpBarrierStatus;
+
+    /// <summary>PvP 免控状态 ID（内置名单，仅本地查看）。</summary>
+    public IReadOnlySet<uint> PvpControlImmunityStatus => BuiltinPvpControlImmunityStatus;
+
+    /// <summary>PvP 无敌 / 免死状态 ID（内置名单，仅本地查看）。</summary>
+    public IReadOnlySet<uint> PvpInvincibleStatus => BuiltinPvpInvincibleStatus;
+
+    /// <summary>PvP 控制状态 ID（眩晕、加重、止步、沉默、睡眠、冻结、自然的奇迹）。</summary>
+    public IReadOnlySet<uint> PvpControlStatus => BuiltinPvpControlStatus;
 
     internal OnlineResourceSnapshot<ImmutableHashSet<uint>> AoeActionsSnapshot => _aoeActions.Snapshot;
     internal OnlineResourceSnapshot<ImmutableHashSet<uint>> TankDeathSentenceSnapshot => _tankDeathSentence.Snapshot;

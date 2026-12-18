@@ -109,4 +109,7 @@ public sealed class MockMemApiCombat(SimulatedCombatWorld world) : IMemApiCombat
     public float LimitBreakCharge() => 0f;
 
     public bool IsLimitBreakFull() => false;
+
+    // 模拟世界不维护原生状态表：未命中任何状态，与真机读不到时的安全值一致。
+    public bool HasSelfStatus(uint statusId) => false;
 }

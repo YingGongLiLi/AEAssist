@@ -148,6 +148,47 @@ public sealed class OnlineDataTests
     }
 
     [Fact]
+    public void BuiltinPvpStatusGroupsCoverMitigationBarrierImmunityInvincibilityAndControl()
+    {
+        var merged = OnlineDataCenter.BuiltinPvpStatus;
+        var damageReduction = OnlineDataCenter.BuiltinPvpDamageReductionStatus;
+        var barrier = OnlineDataCenter.BuiltinPvpBarrierStatus;
+        var immunity = OnlineDataCenter.BuiltinPvpControlImmunityStatus;
+        var invincible = OnlineDataCenter.BuiltinPvpInvincibleStatus;
+        var control = OnlineDataCenter.BuiltinPvpControlStatus;
+
+        Assert.Equal(78, merged.Count);
+        Assert.Equal(26, damageReduction.Count);
+        Assert.Equal(39, barrier.Count);
+        Assert.Equal(9, immunity.Count);
+        Assert.Equal(7, invincible.Count);
+        Assert.Equal(7, control.Count);
+        Assert.Subset(merged, damageReduction);
+        Assert.Subset(merged, barrier);
+        Assert.Subset(merged, immunity);
+        Assert.Subset(merged, invincible);
+        Assert.True(merged.SetEquals(damageReduction.Union(barrier).Union(immunity).Union(invincible)));
+        Assert.Contains(3054u, damageReduction); // Guard
+        Assert.Contains(5531u, damageReduction); // Mountain Buster
+        Assert.Contains(1308u, barrier); // Blackest Night
+        Assert.Contains(4481u, barrier); // Stoneskin II
+        Assert.Contains(3248u, immunity); // Resilience
+        Assert.Contains(4477u, immunity); // Swift
+        Assert.Contains(1302u, invincible); // Hallowed Ground
+        Assert.Contains(3180u, invincible); // Sky High
+        Assert.Contains(1343u, control); // Stun
+        Assert.Contains(1344u, control); // Heavy
+        Assert.Contains(1345u, control); // Bind
+        Assert.Contains(1347u, control); // Silence
+        Assert.Contains(1348u, control); // Sleep
+        Assert.Contains(3219u, control); // Freeze
+        Assert.Contains(3085u, control); // Natural Miracle
+        Assert.DoesNotContain(0u, control);
+        Assert.DoesNotContain(0u, invincible);
+        Assert.DoesNotContain(1343u, merged);
+    }
+
+    [Fact]
     public void AsciiByteSpanVfxClassificationMatchesCaseInsensitivelyWithZeroHeapAllocation()
     {
         var multiHit = OnlineDataCenter.CompileVfxPrefixes(["vfx/lockon/eff/com_share4a1"]);

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using AEAssist4.Framework.Log;
 using AEAssist4.Framework.Localization;
+using AEAssist4.Framework.MemApi;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility.Raii;
 using AEAssist4.CombatRoutine.Ui;
@@ -62,8 +63,16 @@ internal static class AcrComponentRenderer
         for (var sectionIndex = 0; sectionIndex < sections.Count; sectionIndex++)
         {
             var section = sections[sectionIndex];
-            var title = section.Key is { } key ? LocalizeLabel(key, ui) : fallbackTitle;
             var controls = section.Controls;
+            // 归属宿主页面的控件（HostPageKey）只在宿主页面呈现，不占 ACR 设置页的分段卡片。
+            var visible = 0;
+            for (var i = 0; i < controls.Count; i++)
+                if (!IsHostManagedControl(controls[i]))
+                    visible++;
+            if (visible == 0)
+                continue;
+
+            var title = section.Key is { } key ? LocalizeLabel(key, ui) : fallbackTitle;
             new Card
             {
                 Id = $"{cardIdPrefix}-{ui.Owner.Rotation}-{sectionIndex}",
@@ -71,10 +80,79 @@ internal static class AcrComponentRenderer
                 ContentsAction = () =>
                 {
                     for (var i = 0; i < controls.Count; i++)
-                        DrawOne(ui, snapshot, controls[i], settings, dispatcher, chords, clock);
+                    {
+                        if (!IsHostManagedControl(controls[i]))
+                            DrawOne(ui, snapshot, controls[i], settings, dispatcher, chords, clock);
+                    }
                 },
             }.Draw();
             UiLayout.Spacer();
+        }
+    }
+
+    /// <summary>ACR 设置页（ACR 总览 / 设置抽屉）可见的声明列表：排除改由宿主页面呈现的控件。</summary>
+    internal static IReadOnlyList<Contracts.UiControl> AcrSettingsDefinitions(IReadOnlyList<Contracts.UiControl> definitions)
+    {
+        var hasHostManaged = false;
+        for (var i = 0; i < definitions.Count; i++)
+        {
+            if (!IsHostManagedControl(definitions[i]))
+                continue;
+            hasHostManaged = true;
+            break;
+        }
+        if (!hasHostManaged)
+            return definitions;
+        var visible = new List<Contracts.UiControl>(definitions.Count);
+        for (var i = 0; i < definitions.Count; i++)
+            if (!IsHostManagedControl(definitions[i]))
+                visible.Add(definitions[i]);
+        return visible;
+    }
+
+    /// <summary>控件是否声明了由宿主页面呈现（通过 <see cref="Contracts.UiControl.HostPageKey"/>）。</summary>
+    internal static bool IsHostManagedControl(Contracts.UiControl definition) => !string.IsNullOrEmpty(definition.HostPageKey);
+
+    /// <summary>控件是否归属指定宿主页面。</summary>
+    internal static bool IsHostPageControl(Contracts.UiControl definition, string hostPageKey) =>
+        !string.IsNullOrEmpty(definition.HostPageKey)
+        && string.Equals(definition.HostPageKey, hostPageKey, StringComparison.Ordinal);
+
+    /// <summary>当前 ACR 是否声明了归属指定宿主页面的控件（公开控件或私有设置）。</summary>
+    internal static bool HasHostPageControls(IRotationUiSession ui, string hostPageKey)
+    {
+        var controls = ui.Definition.Controls;
+        for (var i = 0; i < controls.Count; i++)
+            if (IsHostPageControl(controls[i], hostPageKey))
+                return true;
+        var settings = ui.Definition.Settings;
+        for (var i = 0; i < settings.Count; i++)
+            if (IsHostPageControl(settings[i], hostPageKey))
+                return true;
+        return false;
+    }
+
+    /// <summary>在宿主页面绘制当前 ACR 归属该页面的控件（先公开控件、后私有设置），写回、校验与拒绝提示复用声明式控件路径。</summary>
+    internal static void DrawHostPageControls(IRotationUiSession ui, string hostPageKey, IBindingDispatcher dispatcher, IClock? clock = null)
+    {
+        var controls = ui.Definition.Controls;
+        var controlChords = RotationUiService.GetCachedControlChords(ui, settings: false);
+        var controlSnapshot = ui.Snapshot.Controls;
+        for (var i = 0; i < controls.Count; i++)
+        {
+            var definition = controls[i];
+            if (IsHostPageControl(definition, hostPageKey))
+                DrawOne(ui, controlSnapshot, definition, settings: false, dispatcher, controlChords, clock);
+        }
+
+        var settingsDefinitions = ui.Definition.Settings;
+        var settingChords = RotationUiService.GetCachedControlChords(ui, settings: true);
+        var settingSnapshot = ui.Snapshot.Settings;
+        for (var i = 0; i < settingsDefinitions.Count; i++)
+        {
+            var definition = settingsDefinitions[i];
+            if (IsHostPageControl(definition, hostPageKey))
+                DrawOne(ui, settingSnapshot, definition, settings: true, dispatcher, settingChords, clock);
         }
     }
 
@@ -224,7 +302,7 @@ internal static class AcrComponentRenderer
             var option = definition.Options[index];
             if (string.Equals(value, option.Key, StringComparison.Ordinal))
             {
-                selectedLabel = LocalizeLabel(option.LabelKey);
+                selectedLabel = SelectOptionDisplayLabel(definition, option);
                 break;
             }
         }
@@ -243,7 +321,7 @@ internal static class AcrComponentRenderer
             {
                 foreach (var option in definition.Options)
                 {
-                    if (UiSelect.Selectable(LocalizeLabel(option.LabelKey), string.Equals(value, option.Key, StringComparison.Ordinal)))
+                    if (UiSelect.Selectable(SelectOptionDisplayLabel(definition, option), string.Equals(value, option.Key, StringComparison.Ordinal)))
                         picked = option.Key;
                 }
             });
@@ -253,6 +331,24 @@ internal static class AcrComponentRenderer
             return false;
         read = read with { Value = Contracts.SettingValue.FromOptionKey(picked) };
         return true;
+    }
+
+    // 下拉选项显示文本：跟随当前状态的选项（如「自动」）后面补上游戏内实际命中的选项名，如 自动(猛击)。
+    private static string SelectOptionDisplayLabel(Contracts.UiControl definition, Contracts.UiOption option)
+    {
+        var label = LocalizeLabel(option.LabelKey);
+        if (!option.FollowsActiveStatus)
+            return label;
+        var combat = App.GetService<IMemApiCombat>();
+        if (combat is null)
+            return label;
+        for (var index = 0; index < definition.Options.Count; index++)
+        {
+            var candidate = definition.Options[index];
+            if (candidate.ActiveStatusId != 0 && combat.HasSelfStatus(candidate.ActiveStatusId))
+                return $"{label}({LocalizeLabel(candidate.LabelKey)})";
+        }
+        return label;
     }
 
     private static bool DrawSlider(string label, Contracts.UiControl definition, ref SettingRead read)

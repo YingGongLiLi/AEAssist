@@ -162,7 +162,17 @@ public sealed record UiOption(
     // 选项键（存储值）。
     string Key,
     // 选项显示文本的 i18n key。
-    string LabelKey);
+    string LabelKey)
+{
+    /// <summary>本选项对应的自身状态 ID（0 = 不关联）。选中「跟随当前状态」选项时按它判定实际生效的技能。</summary>
+    public uint ActiveStatusId { get; init; }
+
+    /// <summary>选中本选项时，若同组某选项的 <see cref="ActiveStatusId"/> 命中自身状态，则显示那个选项的名字（如「自动」跟随游戏内当前选中的职能技能）。</summary>
+    public bool FollowsActiveStatus { get; init; }
+
+    /// <summary>关闭态选项：浮层开关窗格的启用色在本选项选中时熄灭；同组没有声明关闭项时不做开关配色。</summary>
+    public bool IsOff { get; init; }
+}
 
 /// <summary>控件依赖的运算符。</summary>
 public enum UiDependencyOperator : byte
@@ -248,6 +258,22 @@ public sealed record UiControl(
 
     /// <summary>浮层紧凑模式使用的短标题 i18n key；null 表示回退使用 <see cref="LabelKey"/>。</summary>
     public string? ShortLabelKey { get; init; }
+
+    /// <summary>
+    /// 由宿主页面统一呈现的页面键（见 <see cref="HostPageKeys"/>）；null 表示在 ACR 自己的设置页呈现。
+    /// 声明后该控件不再出现在 ACR 设置面板，但仍保留在声明面（值照常读写、校验、落盘，浮层开关窗格仍可引用）。
+    /// </summary>
+    public string? HostPageKey { get; init; }
+}
+
+/// <summary>宿主页面键：声明了 <see cref="UiControl.HostPageKey"/> 的 ACR 控件改由宿主对应页面统一呈现。</summary>
+public static class HostPageKeys
+{
+    /// <summary>PvP 模式「共通技能」页：军用圣灵药、防御、冲刺、净化、自愈等 PvP 共同技能开关。</summary>
+    public const string PvpCommonSkills = "pvp.common-skills";
+
+    /// <summary>PvP 模式「目标选择器」页：PvP 自动选敌与选敌优先级设置。</summary>
+    public const string PvpTargetSelector = "pvp.target-selector";
 }
 
 /// <summary>宿主偏好设置的键。</summary>

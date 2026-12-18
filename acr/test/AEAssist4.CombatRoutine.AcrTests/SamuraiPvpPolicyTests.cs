@@ -2173,6 +2173,34 @@ public sealed class SamuraiPvpPolicyTests
         Assert.Contains(SamuraiPvpCommands.CommandToggleLeapingLb, frozen.CommandHandlers.Keys);
     }
 
+    [Fact]
+    public void PvpCommonSkillsAndTargetSelectorControlsRouteToHostPages()
+    {
+        var package = new SamuraiPvpPackageEntry();
+        var info = Assert.Single(package.GetRotations());
+        package.Start(null!);
+        var frozen = package.CreateRotation(info.RotationId).Freeze();
+
+        // 五个共同技能开关（净化/防御/自愈/军用圣灵药/冲刺）改由宿主「共通技能」页 PvP 共同技能区呈现。
+        var commonKeys = frozen.Ui!.Controls
+            .Where(c => c.HostPageKey == HostPageKeys.PvpCommonSkills)
+            .Select(c => c.Key)
+            .Order()
+            .ToArray();
+        Assert.Equal(
+            ["pvp-auto-guard", "pvp-auto-hi-elixir", "pvp-auto-purify", "pvp-auto-self-heal", "pvp-auto-sprint"],
+            commonKeys);
+        // 自动选敌与选敌优先级改由宿主「目标选择器」页 PvP 目标选择区呈现。
+        Assert.Equal("pvp-auto-target", Assert.Single(frozen.Ui.Controls, c => c.HostPageKey == HostPageKeys.PvpTargetSelector).Key);
+        Assert.Equal("pvp-target-priority", Assert.Single(frozen.Ui.Settings, s => s.HostPageKey == HostPageKeys.PvpTargetSelector).Key);
+        // 浮层 controls 窗格仍引用五个共同技能开关，不引用宿主目标选择器控件。
+        var controlsPane = Assert.Single(frozen.Ui.Panes, p => p.Key == "controls");
+        foreach (var key in commonKeys)
+            Assert.Contains(key, controlsPane.ItemKeys);
+        Assert.DoesNotContain("pvp-auto-target", controlsPane.ItemKeys);
+        Assert.DoesNotContain("pvp-target-priority", controlsPane.ItemKeys);
+    }
+
     // 自保让路断言：GCD 通道撤销蓄势并让出本帧，oGCD 通道立即交出自保技能。
     private static void AssertSelfSaveYields(
         CombatFrame frame,

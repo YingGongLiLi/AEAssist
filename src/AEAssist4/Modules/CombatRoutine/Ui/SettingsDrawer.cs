@@ -319,8 +319,10 @@ internal sealed class SettingsDrawer
             return;
 
         var snapshot = session.Snapshot;
-        var modified = SettingRows.CountModified(session.Definition.Controls, snapshot.Controls)
-                       + SettingRows.CountModified(session.Definition.Settings, snapshot.Settings);
+        var visibleControls = AcrComponentRenderer.AcrSettingsDefinitions(session.Definition.Controls);
+        var visibleSettings = AcrComponentRenderer.AcrSettingsDefinitions(session.Definition.Settings);
+        var modified = SettingRows.CountModified(visibleControls, snapshot.Controls)
+                       + SettingRows.CountModified(visibleSettings, snapshot.Settings);
         if (modified != _filterLabelCount)
         {
             _filterLabelCount = modified;
@@ -340,8 +342,11 @@ internal sealed class SettingsDrawer
     {
         using var rowSpacing = UiLayout.WithItemSpacing(new Vector2(8f * scale, RowSpacing * scale));
         var filtering = _onlyModified || !string.IsNullOrWhiteSpace(_search);
-        var rows = DrawGroup(session, session.Definition.Controls, settings: false, App.Loc("combat.hub_controls_group"), scale); // 控制开关
-        rows += DrawGroup(session, session.Definition.Settings, settings: true, App.Loc("combat.hub_settings_group"), scale); // 高级设置
+        // 归属宿主页面的控件由宿主页面呈现，不在 ACR 设置抽屉重复列出。
+        var controls = AcrComponentRenderer.AcrSettingsDefinitions(session.Definition.Controls);
+        var settings = AcrComponentRenderer.AcrSettingsDefinitions(session.Definition.Settings);
+        var rows = DrawGroup(session, controls, settings: false, App.Loc("combat.hub_controls_group"), scale); // 控制开关
+        rows += DrawGroup(session, settings, settings: true, App.Loc("combat.hub_settings_group"), scale); // 高级设置
 
         if (rows == 0)
         {

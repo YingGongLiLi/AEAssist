@@ -42,11 +42,11 @@ internal static class SamuraiPvpSettings
 
     private static readonly IReadOnlyList<UiOption> RoleActionOptions =
     [
-        new(RoleActionAuto, "ai.sam.pvp.role_action_auto"),
-        new(RoleActionSmite, "ai.sam.pvp.role_action_smite"),
-        new(RoleActionBloodbath, "ai.sam.pvp.role_action_bloodbath"),
-        new(RoleActionSwift, "ai.sam.pvp.role_action_swift"),
-        new(RoleActionOff, "ai.sam.pvp.role_action_off"),
+        new(RoleActionAuto, "ai.sam.pvp.role_action_auto") { FollowsActiveStatus = true },
+        new(RoleActionSmite, "ai.sam.pvp.role_action_smite") { ActiveStatusId = SamuraiPvpActions.RoleSmiteSelectedStatusId },
+        new(RoleActionBloodbath, "ai.sam.pvp.role_action_bloodbath") { ActiveStatusId = SamuraiPvpActions.RoleBloodbathSelectedStatusId },
+        new(RoleActionSwift, "ai.sam.pvp.role_action_swift") { ActiveStatusId = SamuraiPvpActions.RoleSprintSelectedStatusId },
+        new(RoleActionOff, "ai.sam.pvp.role_action_off") { IsOff = true },
     ];
 
     /// <summary>
@@ -173,67 +173,108 @@ internal static class SamuraiPvpSettings
                 RoleActionOptions,
                 sectionKey: "ai.sam.pvp.section.role",
                 descriptionKey: "ai.sam.pvp.role_action_hint")
-            .AddToggle(
-                AutoPurify,
-                "ai.sam.pvp.auto_purify",
-                "ai.sam.pvp.short.auto_purify",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.common",
-                descriptionKey: "ai.sam.pvp.auto_purify_hint",
+            .AddControl(
+                new UiControl(
+                    AutoPurify,
+                    "ai.sam.pvp.auto_purify",
+                    UiControlKind.Toggle,
+                    SettingValue.FromBool(true))
+                {
+                    ShortLabelKey = "ai.sam.pvp.short.auto_purify",
+                    SectionKey = "ai.sam.pvp.section.common",
+                    DescriptionKey = "ai.sam.pvp.auto_purify_hint",
+                    HostPageKey = HostPageKeys.PvpCommonSkills,
+                },
                 includeInOverlay: true)
-            .AddToggle(
-                AutoGuard,
-                "ai.sam.pvp.auto_guard",
-                "ai.sam.pvp.short.auto_guard",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.defense",
-                descriptionKey: "ai.sam.pvp.auto_guard_hint",
+            .AddControl(
+                new UiControl(
+                    AutoGuard,
+                    "ai.sam.pvp.auto_guard",
+                    UiControlKind.Toggle,
+                    SettingValue.FromBool(true))
+                {
+                    ShortLabelKey = "ai.sam.pvp.short.auto_guard",
+                    SectionKey = "ai.sam.pvp.section.defense",
+                    DescriptionKey = "ai.sam.pvp.auto_guard_hint",
+                    HostPageKey = HostPageKeys.PvpCommonSkills,
+                },
                 includeInOverlay: true)
-            .AddToggle(
-                AutoSelfHeal,
-                "ai.sam.pvp.auto_self_heal",
-                "ai.sam.pvp.short.auto_self_heal",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.defense",
-                descriptionKey: "ai.sam.pvp.auto_self_heal_hint",
+            .AddControl(
+                new UiControl(
+                    AutoSelfHeal,
+                    "ai.sam.pvp.auto_self_heal",
+                    UiControlKind.Toggle,
+                    SettingValue.FromBool(true))
+                {
+                    ShortLabelKey = "ai.sam.pvp.short.auto_self_heal",
+                    SectionKey = "ai.sam.pvp.section.defense",
+                    DescriptionKey = "ai.sam.pvp.auto_self_heal_hint",
+                    HostPageKey = HostPageKeys.PvpCommonSkills,
+                },
                 includeInOverlay: true)
-            .AddToggle(
-                AutoHiElixir,
-                "ai.sam.pvp.auto_hi_elixir",
-                "ai.sam.pvp.short.auto_hi_elixir",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.defense",
-                descriptionKey: "ai.sam.pvp.auto_hi_elixir_hint",
+            .AddControl(
+                new UiControl(
+                    AutoHiElixir,
+                    "ai.sam.pvp.auto_hi_elixir",
+                    UiControlKind.Toggle,
+                    SettingValue.FromBool(true))
+                {
+                    ShortLabelKey = "ai.sam.pvp.short.auto_hi_elixir",
+                    SectionKey = "ai.sam.pvp.section.defense",
+                    DescriptionKey = "ai.sam.pvp.auto_hi_elixir_hint",
+                    HostPageKey = HostPageKeys.PvpCommonSkills,
+                },
                 includeInOverlay: true)
-            .AddToggle(
-                AutoSprint,
-                "ai.sam.pvp.auto_sprint",
-                "ai.sam.pvp.short.auto_sprint",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.common",
-                descriptionKey: "ai.sam.pvp.auto_sprint_hint",
+            .AddControl(
+                new UiControl(
+                    AutoSprint,
+                    "ai.sam.pvp.auto_sprint",
+                    UiControlKind.Toggle,
+                    SettingValue.FromBool(true))
+                {
+                    ShortLabelKey = "ai.sam.pvp.short.auto_sprint",
+                    SectionKey = "ai.sam.pvp.section.common",
+                    DescriptionKey = "ai.sam.pvp.auto_sprint_hint",
+                    HostPageKey = HostPageKeys.PvpCommonSkills,
+                },
                 includeInOverlay: true)
-            .AddToggle(
-                AutoTarget,
-                "ai.sam.pvp.auto_target",
-                "ai.sam.pvp.short.auto_target",
-                defaultValue: true,
-                sectionKey: "ai.sam.pvp.section.target",
-                descriptionKey: "ai.sam.pvp.auto_target_hint",
+            .AddControl(
+                new UiControl(
+                    AutoTarget,
+                    "ai.sam.pvp.auto_target",
+                    UiControlKind.Toggle,
+                    SettingValue.FromBool(true))
+                {
+                    ShortLabelKey = "ai.sam.pvp.short.auto_target",
+                    SectionKey = "ai.sam.pvp.section.target",
+                    DescriptionKey = "ai.sam.pvp.auto_target_hint",
+                    HostPageKey = HostPageKeys.PvpTargetSelector,
+                },
                 includeInOverlay: false)
-            .AddSelectSetting(
-                TargetPriority,
-                "ai.sam.pvp.target_priority",
-                TargetPrioritySmart,
-                TargetPriorityOptions,
-                sectionKey: "ai.sam.pvp.section.target",
-                descriptionKey: "ai.sam.pvp.target_priority_hint")
+            .AddSetting(
+                new UiControl(
+                    TargetPriority,
+                    "ai.sam.pvp.target_priority",
+                    UiControlKind.Select,
+                    SettingValue.FromOptionKey(TargetPrioritySmart),
+                    Options: TargetPriorityOptions)
+                {
+                    SectionKey = "ai.sam.pvp.section.target",
+                    DescriptionKey = "ai.sam.pvp.target_priority_hint",
+                    HostPageKey = HostPageKeys.PvpTargetSelector,
+                })
             .AddToggleSetting(
                 RoleActionContainer,
                 "ai.sam.pvp.role_action_container",
                 defaultValue: true,
                 sectionKey: "ai.sam.pvp.section.role",
                 descriptionKey: "ai.sam.pvp.role_action_container_hint")
+            .AddChangelog(
+                "1.0.19",
+                "2026-12-18",
+                "ai.sam.pvp.changelog.1_0_19.title",
+                "ai.sam.pvp.changelog.1_0_19.common",
+                "ai.sam.pvp.changelog.1_0_19.target")
             .AddChangelog(
                 "1.0.18",
                 "2026-12-18",

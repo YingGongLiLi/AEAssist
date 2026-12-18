@@ -93,6 +93,57 @@ public sealed class PvpModeRotationSelectionTests
         Assert.Equal(PvpKey, harness.Configuration.CombatRoutine.SelectedPvpRotationKey);
     }
 
+    [Fact]
+    public void StartupDetectionEntersPvpModeWhenLoadedInPvpArea()
+    {
+        using var harness = new Harness(initialPvp: true);
+
+        // 加载启动时即检测到当前区域是 PvP 区域：不等首帧请求，首次 ReloadAll 就选中 PvP ACR。
+        Assert.True(harness.PvpMode.IsPvpMode);
+        Assert.True(harness.Manager.IsPvpModeActive);
+        Assert.Equal(PvpKey, harness.Manager.Snapshot.CurrentRotationKey);
+    }
+
+    [Fact]
+    public void TerritoryChangeEventsRefreshPvpModeAndEmitModeChangedOncePerTransition()
+    {
+        using var harness = new Harness();
+        var changes = new List<bool>();
+        harness.PvpMode.ModeChanged += changes.Add;
+
+        // 切区事件先于区域标志更新：TerritoryChanged 触发 Refresh，此刻标志仍为 PvE，不切换。
+        harness.ClientState.RaiseTerritoryChanged(250);
+        Assert.False(harness.PvpMode.IsPvpMode);
+        Assert.Empty(changes);
+
+        // 标志随后生效：EnterPvP 事件把模式切到 PvP；重复事件不重复触发。
+        harness.SetPvp(true);
+        harness.ClientState.RaiseEnterPvp();
+        harness.ClientState.RaiseEnterPvp();
+        Assert.True(harness.PvpMode.IsPvpMode);
+        Assert.True(harness.Manager.IsPvpModeActive);
+        Assert.Equal([true], changes);
+
+        // 下一帧处理请求时 RotationManager 按新模式切到 PvP ACR。
+        harness.Manager.ProcessFrameRequests();
+        Assert.Equal(PvpKey, harness.Manager.Snapshot.CurrentRotationKey);
+
+        // 离开 PvP：LeavePvP 事件立即把模式切回 PvE，随后恢复 PvE ACR。
+        harness.SetPvp(false);
+        harness.ClientState.RaiseLeavePvp();
+        Assert.False(harness.PvpMode.IsPvpMode);
+        Assert.Equal([true, false], changes);
+        harness.Manager.ProcessFrameRequests();
+        Assert.Equal(PveKey, harness.Manager.Snapshot.CurrentRotationKey);
+
+        // 每帧 Refresh 兜底：没有事件时标志变化也能在下一帧被发现（只触发一次）。
+        harness.SetPvp(true);
+        harness.Manager.ProcessFrameRequests();
+        Assert.True(harness.PvpMode.IsPvpMode);
+        Assert.Equal(PvpKey, harness.Manager.Snapshot.CurrentRotationKey);
+        Assert.Equal([true, false, true], changes);
+    }
+
     private sealed class Harness : IDisposable
     {
         private readonly TemporaryDirectory _directory = new("AEAssist4.PvpModeTests");
@@ -100,9 +151,12 @@ public sealed class PvpModeRotationSelectionTests
 
         public RotationManager Manager { get; }
         public Configuration Configuration { get; }
+        public PvpModeService PvpMode { get; }
+        public StubClientState ClientState { get; }
 
-        public Harness(bool emitPvpPackage = true)
+        public Harness(bool emitPvpPackage = true, bool initialPvp = false)
         {
+            _isPvp = initialPvp;
             var pluginDir = Path.Combine(_directory.Path, "bin", "plugin");
             var configDir = Path.Combine(_directory.Path, "config");
             var acrRoot = Path.Combine(_directory.Path, "ACR");
@@ -141,9 +195,12 @@ public sealed class PvpModeRotationSelectionTests
                 method.Name is "AddHandler" or "RemoveHandler" ? false : DispatchProxyStub.Default(method.ReturnType));
             var chatGui = DispatchProxyStub.Create<IChatGui>((method, _) => DispatchProxyStub.Default(method.ReturnType));
             var toastGui = DispatchProxyStub.Create<IToastGui>((method, _) => DispatchProxyStub.Default(method.ReturnType));
+            ClientState = new StubClientState();
+            PvpMode = new PvpModeService(duty, ClientState);
             var services = new ServiceCollection()
                 .AddSingleton<IClock>(new Clock())
                 .AddSingleton<IMemApiDuty>(duty)
+                .AddSingleton(PvpMode)
                 .BuildServiceProvider();
 
             Configuration = new Configuration();
@@ -173,8 +230,38 @@ public sealed class PvpModeRotationSelectionTests
         public void Dispose()
         {
             Manager.Dispose();
+            PvpMode.Dispose();
             _directory.Dispose();
         }
+    }
+
+    // 区域切换事件可手动触发的 IClientState 替身（只测试 TerritoryChanged / EnterPvP / LeavePvP / Login）。
+    private sealed class StubClientState : IClientState
+    {
+        public bool IsLoggedIn => true;
+        public uint TerritoryType { get; set; }
+        public uint MapId => 0;
+        public uint Instance => 0;
+        public bool IsGPosing => false;
+        public bool IsPvP { get; set; }
+        public bool IsPvPExcludingDen => IsPvP;
+        public Dalamud.Game.ClientLanguage ClientLanguage => Dalamud.Game.ClientLanguage.English;
+        public event Action<Lumina.Excel.Sheets.ContentFinderCondition>? CfPop { add { } remove { } }
+        public event IClientState.ClassJobChangeDelegate? ClassJobChanged { add { } remove { } }
+        public event Action? EnterPvP;
+        public event Action<uint>? InstanceChanged { add { } remove { } }
+        public event Action? LeavePvP;
+        public event IClientState.LevelChangeDelegate? LevelChanged { add { } remove { } }
+        public event Action? Login;
+        public event IClientState.LogoutDelegate? Logout { add { } remove { } }
+        public event Action<uint>? MapIdChanged { add { } remove { } }
+        public event Action<uint>? TerritoryChanged;
+        public event Action<Dalamud.Game.ClientState.ZoneInitEventArgs>? ZoneInit { add { } remove { } }
+        public bool IsClientIdle() => true;
+        public bool IsClientIdle(out Dalamud.Game.ClientState.Conditions.ConditionFlag blockingFlag) { blockingFlag = default; return true; }
+        public void RaiseTerritoryChanged(uint territoryId) => TerritoryChanged?.Invoke(territoryId);
+        public void RaiseEnterPvp() => EnterPvP?.Invoke();
+        public void RaiseLeavePvp() => LeavePvP?.Invoke();
     }
 
     private static void EmitPackage(string acrRoot, string folderName, string packageId, string rotationId, string displayName, string kind)

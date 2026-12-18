@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AEAssist4.CombatRoutine;
 using AEAssist4.CombatRoutine.Contracts;
 using AEAssist4.CombatRoutine.Ui;
 using Xunit;
@@ -262,6 +263,55 @@ public sealed class PhaseTwoEvolutionContractsTests
             Assert.Equal("2026-12-11", entry.Date);
             Assert.Equal("loc.changelog.2_0_0", entry.TitleKey);
             Assert.Equal(["loc.changelog.2_0_0.1"], entry.ItemKeys);
+        }
+        finally
+        {
+            session.Close();
+            await session.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task HostPageKeySurvivesFreezeAndRoutesControlsToHostPage()
+    {
+        var hostToggle = new UiControl("pvp-auto-guard", "loc.guard", UiControlKind.Toggle, SettingValue.FromBool(true))
+        {
+            HostPageKey = HostPageKeys.PvpCommonSkills,
+        };
+        var hostSelect = new UiControl("pvp-target-priority", "loc.priority", UiControlKind.Select, SettingValue.FromOptionKey("smart"),
+            Options: [new UiOption("smart", "loc.smart")])
+        {
+            HostPageKey = HostPageKeys.PvpTargetSelector,
+        };
+        var regular = new UiControl("toggle_burst", "loc.burst", UiControlKind.Toggle, SettingValue.FromBool(true));
+        var ui = new RotationUi([hostToggle, regular], [hostSelect], []);
+
+        var frozenRotation = Rotation.Create()
+            .Resolver(ResolverLane.Always, (_, _) => ResolverResult.NoDecision)
+            .Ui(ui)
+            .Freeze();
+        Assert.Equal(HostPageKeys.PvpCommonSkills, frozenRotation.Ui!.Controls[0].HostPageKey);
+        Assert.Equal(HostPageKeys.PvpTargetSelector, frozenRotation.Ui.Settings[0].HostPageKey);
+
+        using var dir = new TemporaryDirectory();
+        var service = new RotationUiService();
+        var session = service.CreateSession(
+            new RotationIdentity(new("pkg"), new("rot")),
+            PackageSessionKey.Create("rot"),
+            dir.Path,
+            ui,
+            new HashSet<string>(StringComparer.Ordinal));
+        try
+        {
+            Assert.Equal(HostPageKeys.PvpCommonSkills, session.Definition.Controls[0].HostPageKey);
+            Assert.Equal(HostPageKeys.PvpTargetSelector, session.Definition.Settings[0].HostPageKey);
+            Assert.True(AcrComponentRenderer.HasHostPageControls(session, HostPageKeys.PvpCommonSkills));
+            Assert.True(AcrComponentRenderer.HasHostPageControls(session, HostPageKeys.PvpTargetSelector));
+            Assert.Equal(["toggle_burst"], AcrComponentRenderer.AcrSettingsDefinitions(session.Definition.Controls).Select(c => c.Key));
+            Assert.Empty(AcrComponentRenderer.AcrSettingsDefinitions(session.Definition.Settings));
+            Assert.True(AcrComponentRenderer.IsHostManagedControl(session.Definition.Controls[0]));
+            Assert.False(AcrComponentRenderer.IsHostManagedControl(session.Definition.Controls[1]));
+            Assert.False(AcrComponentRenderer.IsHostPageControl(session.Definition.Controls[0], HostPageKeys.PvpTargetSelector));
         }
         finally
         {

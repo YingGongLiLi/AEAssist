@@ -60,4 +60,9 @@ public interface IMemApiCombat
     float LimitBreakCharge();
     /// <summary>极限技槽是否已充满（达到满格）。不可读时返回 <c>false</c>。</summary>
     bool IsLimitBreakFull();
+
+    // ── 自身状态 ─────────────────────────────────────────────────────
+
+    /// <summary>自身是否带有指定状态。传 0、脱离游戏进程或读不到状态管理器时返回 <c>false</c>。</summary>
+    bool HasSelfStatus(uint statusId);
 }

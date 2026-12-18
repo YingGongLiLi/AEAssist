@@ -1,3 +1,6 @@
+using AEAssist4.CombatRoutine;
+using AEAssist4.CombatRoutine.Contracts;
+using AEAssist4.CombatRoutine.Ui;
 using AEAssist4.Config;
 using AEAssist4.Framework.MemApi;
 using AEAssist4.Framework.Modules;
@@ -12,6 +15,7 @@ using Dalamud.Plugin;
 namespace AEAssist4.Actions;
 
 // 主界面的框架级技能配置页；按 RSR 风格分五类折叠卡片展示，所有职业共用同一份配置。
+// PvP 模式下在页首追加由当前 PvP 职业包声明的「PvP 共同技能」卡片（军用圣灵药、防御、冲刺、净化、自愈）。
 [Module]
 internal sealed class ActionsModule : IModule
 {
@@ -29,6 +33,9 @@ internal sealed class ActionsModule : IModule
     private readonly IMemApiTextures _textures;
     private readonly IMemApiClient _client;
     private readonly IPotionItemResolver _potions;
+    private readonly IRotationUiService? _uiService;
+    private readonly IBindingDispatcher? _dispatcher;
+    private readonly IClock? _clock;
 
     private readonly Action _drawActionControl;
     private readonly Action _drawItemControl;
@@ -36,7 +43,9 @@ internal sealed class ActionsModule : IModule
     private readonly Action _drawRecoveryHealing;
     private readonly Action _drawRaiseControl;
     private readonly Action _drawRaiseScopeOptions;
+    private readonly Action _drawPvpCommonSkills;
 
+    private bool _pvpCommonExpanded;
     private bool _actionControlExpanded;
     private bool _itemControlExpanded;
     private bool _interruptCastingExpanded;
@@ -54,7 +63,10 @@ internal sealed class ActionsModule : IModule
         IMemApiIcon icons,
         IMemApiTextures textures,
         IMemApiClient client,
-        IPotionItemResolver potions)
+        IPotionItemResolver potions,
+        IRotationUiService? uiService = null,
+        IBindingDispatcher? dispatcher = null,
+        IClock? clock = null)
     {
         _configuration = configuration;
         _pluginInterface = pluginInterface;
@@ -63,6 +75,9 @@ internal sealed class ActionsModule : IModule
         _textures = textures;
         _client = client;
         _potions = potions;
+        _uiService = uiService;
+        _dispatcher = dispatcher;
+        _clock = clock;
 
         _drawActionControl = DrawActionControlContent;
         _drawItemControl = DrawItemControlContent;
@@ -70,6 +85,7 @@ internal sealed class ActionsModule : IModule
         _drawRecoveryHealing = DrawRecoveryHealingContent;
         _drawRaiseControl = DrawRaiseControlContent;
         _drawRaiseScopeOptions = DrawRaiseScopeOptions;
+        _drawPvpCommonSkills = DrawPvpCommonSkillsContent;
     }
 
     public ModuleInfo Info { get; } = new("actions", "module.actions", ModuleOrder.Actions); // 共通技能
@@ -82,6 +98,19 @@ internal sealed class ActionsModule : IModule
         using (UiColors.Push(ImGuiCol.Text, UiColors.TextMuted()))
             UiText.Wrapped(App.Loc("actions.subtitle")); // 共通技能副标题
         UiLayout.Spacer();
+
+        // PvP 模式下由当前 PvP 职业包声明 PvP 共同技能控件时，在通用卡片之前单独展示。
+        var ui = _uiService?.Current;
+        if (ui is not null && AcrComponentRenderer.HasHostPageControls(ui, HostPageKeys.PvpCommonSkills))
+        {
+            CollapsibleCard.Draw(
+                "##actions-cat-pvp-common",
+                App.Loc("actions.cat_pvp_common"), // PvP 共同技能
+                IslandGlyph.Heart,
+                UiColors.Highlight,
+                ref _pvpCommonExpanded,
+                _drawPvpCommonSkills);
+        }
 
         CollapsibleCard.Draw(
             "##actions-cat-action",
@@ -126,6 +155,20 @@ internal sealed class ActionsModule : IModule
 
         if (_changed)
             _configuration.Save(_pluginInterface);
+    }
+
+    // PvP 共同技能卡片内容：绘制当前 PvP 职业包声明归属 HostPageKeys.PvpCommonSkills 的开关控件。
+    private void DrawPvpCommonSkillsContent()
+    {
+        var ui = _uiService?.Current;
+        var dispatcher = _dispatcher ?? App.GetService<IBindingDispatcher>();
+        if (ui is null || dispatcher is null || !AcrComponentRenderer.HasHostPageControls(ui, HostPageKeys.PvpCommonSkills))
+            return;
+
+        using (UiColors.Push(ImGuiCol.Text, UiColors.TextMuted()))
+            UiText.Wrapped(App.Loc("actions.pvp_common_hint")); // PvP 共同技能说明
+        UiLayout.Spacer();
+        AcrComponentRenderer.DrawHostPageControls(ui, HostPageKeys.PvpCommonSkills, dispatcher, _clock);
     }
 
     private void DrawActionControlContent()

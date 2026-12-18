@@ -219,6 +219,26 @@ public sealed class MemApiCombat : IMemApiCombat
         }
     }
 
+    // ── 自身状态 ─────────────────────────────────────────────────────
+
+    // 状态表里存在该 ID 即视为带有；该接口只用于 UI 展示（如自动下拉显示当前技能名），不用于战斗判定。
+    public bool HasSelfStatus(uint statusId)
+    {
+        if (statusId == 0)
+            return false;
+        var local = _objectTable.LocalPlayer;
+        if (local == null || local.Address == 0)
+            return false;
+        if (!NativeBattleStatuses.TryRead(local.Address, out var manager))
+            return false;
+        foreach (ref readonly var status in manager.Status)
+        {
+            if (status.StatusId == statusId)
+                return true;
+        }
+        return false;
+    }
+
     // 游戏表那一半判定只跟 BaseId 有关，按 BaseId 记一份：帧快照要对每个实体问一次，
     // 每个实体一次 sheet 查询、每帧几百次，不记就等于每帧几百次表查询。
     // 血量量级那一半跟玩家有关，不进缓存。

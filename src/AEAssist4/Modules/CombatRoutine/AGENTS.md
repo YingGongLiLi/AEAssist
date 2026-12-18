@@ -6,7 +6,7 @@
 
 - `CombatRoutineModule` — 三态控制条（`SegmentedStateBar`）、浮窗发射器与 `SegmentedTabs` 页签（概览与时间轴 / ACR 仓库 / 时间轴仓库 / 开发者）；`Update()` 为空实现，热键录制超时由 `RotationOverlayRenderer` 驱动。
 - `RotationPanel` — 4 个 `partial`：`RotationPanel.cs`（状态卡片、概览/时间轴与执行策略）、`RotationPanel.Repositories.cs`（外部 ACR 仓库）、`RotationPanel.TimelineRepositories.cs`（外部时间轴仓库）、`RotationPanel.Developer.cs`（加载清单、热重载与诊断树）。
-- `AcrComponentRenderer` — `internal static` 声明式控件渲染器（`DrawComponentsInCards` / `DrawWidgetOnly` / `DrawOne`）。
+- `AcrComponentRenderer` — `internal static` 声明式控件渲染器（`DrawComponentsInCards` / `DrawWidgetOnly` / `DrawOne`）；`AcrSettingsDefinitions` / `IsHostManagedControl` / `IsHostPageControl` / `HasHostPageControls` / `DrawHostPageControls` 把声明了 `UiControl.HostPageKey` 的控件从 ACR 设置页（设置抽屉 / ACR 总览 / 卡片分段）排除并改由宿主页面按页键绘制。
 - `HotkeyFormatter` — `internal static` 键位格式化（`Format` 缩写 `C`/`S`/`A`、`Describe` 全称、`KeyName`）。
 
 ## 直属子目录
@@ -36,7 +36,7 @@
 - 整目录全有或全无：任一步失败返回 null；校验 `CombatRoutinePackageAttribute` 的 package id 与 `ContractVersion` ∈ `[MinSupported, Current]`，不兼容记 `IncompatibleContractVersion`（`RotationManager.TryCreateCandidate`）。
 - 重载遵循 break-before-make：停旧会话（拒新回调 → drain → `Exit` → 释放 root → `ALC.Unload`）再装新 DLL；`AcrRootDirectory` 由 `RuntimePathLayout.ResolveAcrRootDirectory` 解析。
 - session 先入 `PackageInvocationRegistry` 再执行包代码；释放路径保证 `context.Unload()`；`_sessions`/`_records` 以 `Interlocked.Exchange` + `Volatile` 原子替换；选中失败补投退出走 `OnExitForFailedSelection()`。
-- 模式分离（PvE / PvP）：`RotationManager` 每帧以 `IMemApiDuty.IsPvP()` 为准（无该服务的测试构造回退 `ICombatRoutineService.IsPvpArea`）判定当前模式，仅 `Kind=PvP` 的 rotation 可在 PvP 模式激活，其余 Kind 只在 PvE 模式激活。进入 PvP 自动切到支持当前职业的 PvP rotation（优先 `CombatRoutineSettings.SelectedPvpRotationKey`，否则首个可用；没有则清空当前 rotation 并等待），离开后按 `SelectedRotationKey` 恢复 PvE rotation；两种模式各自持久化选择槽，跨模式手动选择被拒绝，`RotationPanel` 下拉按当前模式过滤。
+- 模式分离（PvE / PvP）：`PvpModeService`（`[Service]`）在构造时按 `IMemApiDuty.IsPvP()` 检测当前区域（加载/启动即在 PvP 区域则直接进入 PvP 模式），订阅 `IClientState.TerritoryChanged` / `EnterPvP` / `LeavePvP` / `Login` 区域切换事件刷新并触发 `ModeChanged`，`RotationManager.ProcessFrameRequests` 每帧调用 `Refresh()` 兜底；`IsInPvPArea` 在无头测试或地址未解析时抛异常按未变化容错。`RotationManager` 以 `PvpModeService.IsPvpMode` 为准（无该服务的测试构造回退 `IMemApiDuty.IsPvP()` / `ICombatRoutineService.IsPvpArea`）判定当前模式，仅 `Kind=PvP` 的 rotation 可在 PvP 模式激活，其余 Kind 只在 PvE 模式激活。进入 PvP 自动切到支持当前职业的 PvP rotation（优先 `CombatRoutineSettings.SelectedPvpRotationKey`，否则首个可用；没有则清空当前 rotation 并等待），离开后按 `SelectedRotationKey` 恢复 PvE rotation；两种模式各自持久化选择槽，跨模式手动选择被拒绝，`RotationPanel` 下拉按当前模式过滤。
 
 ## Timeline、Targeting 与 Ui
 

@@ -2734,14 +2734,15 @@ public sealed class SamuraiPvpPolicyTests
         var movingResult = policy.Gcd(moving, new ResolverContext(1, default), out _);
         Assert.NotEqual(MeikyoFinisher.Key, movingResult.Intent.ActionKey);
 
-        // 刚停下不足 200ms：仍视为未停稳，不起手。
+        // 刚停下不足 200ms：停手等停稳（StopLane），不让回天三式/连击的瞬发抢走这个 GCD。
         var justStopped = BuildFrame(
             enemies: [EnemyPlayer(EnemyA, new Vector3(4, 0, 0))],
             statuses: statuses,
             actions: actions,
             sampledAtMs: 1_100);
-        var justStoppedResult = policy.Gcd(justStopped, new ResolverContext(1, default), out _);
-        Assert.NotEqual(MeikyoFinisher.Key, justStoppedResult.Intent.ActionKey);
+        var justStoppedResult = policy.Gcd(justStopped, new ResolverContext(1, default), out var justStoppedRule);
+        Assert.Equal(ResolverOutcome.StopLane, justStoppedResult.Outcome);
+        Assert.Equal(SamuraiPvpGcdRules.RuleKaeshi, justStoppedRule);
 
         // 停稳超过 200ms：立刻起手天道雪月花。
         var settled = BuildFrame(

@@ -47,6 +47,7 @@ internal sealed class SamuraiPvpPolicy
     private long _lastStunAtMs = long.MinValue;
     private long _lastSmiteDiagAtMs = long.MinValue;
     private long _lastChitenDiagAtMs = long.MinValue;
+    private long _lastMeikyoDiagAtMs = long.MinValue;
     private long _lastLeapingDiagAtMs = long.MinValue;
     private long _lastDefenseDiagAtMs = long.MinValue;
     private int? _lastHpPercent;
@@ -103,6 +104,7 @@ internal sealed class SamuraiPvpPolicy
         _lastStunAtMs = long.MinValue;
         _lastSmiteDiagAtMs = long.MinValue;
         _lastChitenDiagAtMs = long.MinValue;
+        _lastMeikyoDiagAtMs = long.MinValue;
         _lastLeapingDiagAtMs = long.MinValue;
         _lastDefenseDiagAtMs = long.MinValue;
         _lastHpPercent = null;
@@ -285,6 +287,7 @@ internal sealed class SamuraiPvpPolicy
 
         var gcdResult = SamuraiPvpGcdRules.Evaluate(in ctx, out matchedRuleId);
         DiagnoseChiten(frame, matchedRuleId, in gcdResult);
+        DiagnoseMeikyo(frame, in ctx, matchedRuleId, in gcdResult);
         Record(frame, ResolverLane.Gcd, matchedRuleId, in gcdResult);
         return gcdResult;
     }
@@ -518,6 +521,30 @@ internal sealed class SamuraiPvpPolicy
                 + $"rule={matchedRuleId ?? "none"} outcome={result.Outcome}");
             return;
         }
+    }
+
+    // 明镜诊断（节流）：天道 proc / 待回返窗口内记录 41454/41455 的卡点（移动、未停稳、退避、宿主暂缓、就绪/射程）。
+    private void DiagnoseMeikyo(
+        ICombatFrame frame,
+        in SamuraiPvpGcdContext ctx,
+        string? matchedRuleId,
+        in ResolverResult result)
+    {
+        if (_log is null)
+            return;
+        if (!ctx.HasTendoProc && !ctx.FinisherRecentlyUsed)
+            return;
+        var now = frame.Header.SampledAtMs;
+        if (_lastMeikyoDiagAtMs != long.MinValue && now - _lastMeikyoDiagAtMs < SmiteDiagIntervalMs)
+            return;
+        _lastMeikyoDiagAtMs = now;
+        _log.Info(
+            $"SamuraiPvp meikyo diag: tendo={ctx.HasTendoProc} pending={ctx.FinisherRecentlyUsed} "
+            + $"moving={frame.Player.IsMoving == true} unstable={ctx.CastUnstable} backoff={ctx.CastBackoff} "
+            + $"holdCasts={frame.HoldCasts} dist={ctx.Distance?.ToString("0.0") ?? "none"} "
+            + $"finisher={DescribeAction(frame, MeikyoFinisher.Key)} "
+            + $"kaeshi={DescribeAction(frame, MeikyoKaeshi.Key)} "
+            + $"rule={matchedRuleId ?? "none"} outcome={result.Outcome}");
     }
 
     /// <summary>

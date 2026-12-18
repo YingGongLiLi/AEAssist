@@ -42,14 +42,19 @@ internal static class SamuraiPvpGcdRules
 
         if (ctx.HasTendoProc)
         {
-            // 天道雪月花（41454）需读条：移动中、刚移动过尚未停稳、宿主暂缓读条或刚被打断的退避期内不提交。
+            // 天道雪月花（41454）需读条：移动中、宿主暂缓读条或刚被打断的退避期内不提交。
             // 否则会被 Movement/受控取消 → ready=False/suppressed → 每帧重试，形成死循环卡住动画锁与窗口。
             // 实战中天道 proc 在起手瞬间就被消耗，读条一旦被移动打断整套明镜连招（41454→41455）直接作废。
-            if (ctx.CastBackoff || ctx.CastUnstable || ctx.Frame.Player.IsMoving == true || ctx.Frame.HoldCasts)
+            if (ctx.Frame.Player.IsMoving == true || ctx.CastBackoff || ctx.Frame.HoldCasts)
                 return ResolverResult.NoDecision;
-            return ReadyHostile(ctx.Frame, MeikyoFinisher, target, distance, OgiRange, out _)
-                ? GcdOnTarget(MeikyoFinisher, target)
-                : ResolverResult.NoDecision;
+            if (!ReadyHostile(ctx.Frame, MeikyoFinisher, target, distance, OgiRange, out _))
+                return ResolverResult.NoDecision;
+            // 玩家已经停下、但停稳还不足 CastStationaryMs：GCD 通道停手等停稳，而不是让回天三式/连击的瞬发
+            // 立刻抢走这个 GCD。天道窗口有限（实测约 15 秒），跑动间隙里每次 GCD 都被瞬发技能抢先占掉，
+            // 41454 就永远读不出来（实测整场 6 次明镜 0 次天道雪月花）。最多等 CastStationaryMs，下一帧停稳即起手。
+            if (ctx.CastUnstable)
+                return ResolverResult.StopLane;
+            return GcdOnTarget(MeikyoFinisher, target);
         }
 
         if (ctx.FinisherRecentlyUsed

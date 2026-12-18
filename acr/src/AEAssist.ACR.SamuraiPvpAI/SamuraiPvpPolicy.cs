@@ -16,13 +16,13 @@ internal sealed class SamuraiPvpPolicy
     // 否则读条结束后最新一次采样与上一次相隔超过窗口，骤降永远记成 0。
     private const long HpDropWindowMs = 2_500;
     private const float SmiteDiagEnemyRange = 12f;
-    // 地天蓄势停手：一次窗口最长 1.5 秒（地天反击挂崩破 + 等崩破过最小龄），避免永久停手；
-    // 释放斩铁剑或窗口到点后重新计时，需重新满足"地天 + 崩破"才再次蓄势。
+    // 地天蓄势停手：动态等待最长 2 秒（参考插件 WaitEvaluator.WaitMaxSeconds），空等 0.4 秒没等到
+    // 第 2 个同刀崩破就放刀；这个常量保留给「刚斩完 1.5 秒内不进入等待」的冷却判断。
     private const long ChitenHoldMaxMs = 1_500;
-    // 蓄势停手要求射程内的我方崩破剩余时间在「飞行 + 蓄势等待余量」之后仍够落地。
-    private const long ChitenHoldSurviveMarginMs = 400;
     // 斩铁剑还有约 4 秒转好才进入地天蓄势窗口；转好立刻斩，超过 4 秒则正常输出不空等。
     private const long ChitenHoldApproachMs = 4_000;
+    // 目标锁（参考插件 lockedCastId）：按出去被拒/被控/等动画锁期间 600ms 内不换目标。
+    private const long LeapingLockMs = 600;
     // 读条被打断后的退避窗口：宿主仅静默 500ms（CastSettleHoldMs），比 1.32/1.5 秒读条短，
     // 旧逻辑取消后下一帧就换目标重读，形成"起手-打断-起手"连环。退避 1.2 秒再重新起手。
     private const long CastInterruptBackoffMs = 1_200;
@@ -43,8 +43,18 @@ internal sealed class SamuraiPvpPolicy
     private readonly IGameLogHost? _log;
     private readonly SamuraiPvpRecap? _recap;
     private readonly SamuraiPvpSpatialTracker _spatial = new();
+    private readonly SamuraiPvpRiskTracker _risk = new();
     private bool _leapingLbPaused;
     private long _lastLeapingAtMs = long.MinValue;
+    private long _desperateUntilMs = long.MinValue;
+    private ulong _leapingLockId;
+    private long _leapingLockAtMs = long.MinValue;
+    // 动态等待决策器（参考插件 WaitEvaluator）：只有「继续等有机会把单杀变双杀」时才停手等待。
+    private bool _waitActive;
+    private long _waitOpenedAtMs = long.MinValue;
+    private long _waitLastFreshAtMs = long.MinValue;
+    private readonly HashSet<ulong> _waitOpenedMarkIds = new();
+    private readonly List<ulong> _usableMarks = new();
     private ulong _lastStunTargetObjectId;
     private long _lastStunAtMs = long.MinValue;
     private long _lastSmiteDiagAtMs = long.MinValue;
@@ -55,8 +65,6 @@ internal sealed class SamuraiPvpPolicy
     private int? _lastHpPercent;
     private long _lastHpAtMs = long.MinValue;
     private int _lastHpDropPercent;
-    private long _chitenHoldStartMs = long.MinValue;
-    private bool _chitenHoldConsumed;
     private uint _trackedCastActionId;
     private long _trackedCastStartMs = long.MinValue;
     private long _castBackoffUntilMs = long.MinValue;
@@ -94,14 +102,17 @@ internal sealed class SamuraiPvpPolicy
     public bool IsLeapingLbPaused => _leapingLbPaused;
 
     /// <summary>当前是否处于地天蓄势停手窗口（供调试面板显示）。</summary>
-    public bool IsChitenHoldActive =>
-        _chitenHoldStartMs != long.MinValue && !_chitenHoldConsumed;
+    public bool IsChitenHoldActive => _waitActive;
 
     /// <summary>进入 rotation 时重置跨帧标量状态。</summary>
     public void Reset()
     {
         _leapingLbPaused = false;
         _lastLeapingAtMs = long.MinValue;
+        _desperateUntilMs = long.MinValue;
+        _leapingLockId = 0;
+        _leapingLockAtMs = long.MinValue;
+        ResetLeapingWait();
         _lastStunTargetObjectId = 0;
         _lastStunAtMs = long.MinValue;
         _lastSmiteDiagAtMs = long.MinValue;
@@ -112,8 +123,6 @@ internal sealed class SamuraiPvpPolicy
         _lastHpPercent = null;
         _lastHpAtMs = long.MinValue;
         _lastHpDropPercent = 0;
-        _chitenHoldStartMs = long.MinValue;
-        _chitenHoldConsumed = false;
         _trackedCastActionId = 0;
         _trackedCastStartMs = long.MinValue;
         _castBackoffUntilMs = long.MinValue;
@@ -126,6 +135,7 @@ internal sealed class SamuraiPvpPolicy
         _lastOgcdActionKey = null;
         _lastOgcdAtMs = long.MinValue;
         _spatial.Reset();
+        _risk.Reset();
         _recap?.Reset();
     }
 
@@ -199,6 +209,9 @@ internal sealed class SamuraiPvpPolicy
             matchedRuleId = null;
             return ResolverResult.NoDecision;
         }
+
+        // 逼近速度风险模型每帧更新（与 oGCD 通道共用，同帧幂等）：GCD 通道也会先评估斩铁剑。
+        _risk.Update(frame);
 
         // 宿主解析链是 Always → Gcd → Ogcd，GCD 通道先给出动作就会短路掉整个 oGCD 队列；
         // 斩铁剑优先级大于一切，因此这里先评估一次斩铁剑，满足条件时直接以 oGCD 意图插队，
@@ -315,6 +328,9 @@ internal sealed class SamuraiPvpPolicy
             return sprintOnly;
         }
 
+        var risk = _risk.Update(frame).Risk3s;
+        var desperate = IsDesperateLatch(frame);
+        var leapingLockId = CurrentLeapingLock(frame);
         var target = SamuraiPvpTargeting.SelectPrimaryTarget(frame, SamuraiPvpTargeting.SotenRange);
         var distance = target is { } targetEntity
             ? SamuraiPvpTargeting.HitboxDistance(frame, targetEntity)
@@ -368,7 +384,10 @@ internal sealed class SamuraiPvpPolicy
             guardRemainingMs: SamuraiPvpTargeting.TryGetSelfStatusRemainingMs(
                 frame, SamuraiPvpActions.GuardStatusId, out var guardRemaining) ? guardRemaining : 0,
             enemyCentroidDistance: spatial.EnemyCentroidDistance,
-            castUnstable: IsCastUnstable(frame));
+            castUnstable: IsCastUnstable(frame),
+            risk: risk,
+            desperate: desperate,
+            leapingLockId: leapingLockId);
 
         var result = SamuraiPvpOgcdRules.Evaluate(in ctx, out matchedRuleId);
         var now = frame.Header.SampledAtMs;
@@ -389,7 +408,15 @@ internal sealed class SamuraiPvpPolicy
             _lastOgcdActionKey = result.Intent.ActionKey.Value;
             _lastOgcdAtMs = now;
             if (string.Equals(matchedRuleId, SamuraiPvpOgcdRules.RuleLeapingLb, StringComparison.Ordinal))
+            {
                 _lastLeapingAtMs = now;
+                // 目标锁（参考插件 lockedCastId）：按下这一刻锁住目标 600ms，被拒/等动画锁重试期间不换人。
+                _leapingLockId = result.Intent.Target.Kind == ActionTargetKind.ObjectId
+                    ? result.Intent.Target.Value
+                    : 0;
+                _leapingLockAtMs = now;
+                ResetLeapingWait();
+            }
             else if (string.Equals(matchedRuleId, SamuraiPvpOgcdRules.RuleStun, StringComparison.Ordinal)
                 && ctx.Target is { } stunnedTarget)
             {
@@ -490,11 +517,48 @@ internal sealed class SamuraiPvpPolicy
         return SamuraiPvpOgcdRules.TryEvaluateSelfSave(in ctx, out _, out _);
     }
 
-    // 撤销当前地天蓄势窗口：本轮计时清空，自保技能交完且条件仍满足时重新开启新一轮蓄势。
-    private void RevokeChitenHold()
+    // 撤销当前地天蓄势窗口：本轮等待清空，自保技能交完且条件仍满足时重新开启新一轮等待。
+    private void RevokeChitenHold() => ResetLeapingWait();
+
+    private void ResetLeapingWait()
     {
-        _chitenHoldStartMs = long.MinValue;
-        _chitenHoldConsumed = false;
+        _waitActive = false;
+        _waitOpenedAtMs = long.MinValue;
+        _waitLastFreshAtMs = long.MinValue;
+        _waitOpenedMarkIds.Clear();
+        _usableMarks.Clear();
+    }
+
+    // 拼命模式锁存（参考插件 DesperateLatchSeconds=6s）：掉到健康度线以下这一事实本身就是危险信号，
+    // 之后哪怕被奶回来也继续按拼命模式打（血回来了，蓝已经花掉了）。阵亡/重载/到期解除。
+    private bool IsDesperateLatch(ICombatFrame frame)
+    {
+        var now = frame.Header.SampledAtMs;
+        if (frame.Player.IsDead == true)
+        {
+            _desperateUntilMs = long.MinValue;
+            return false;
+        }
+        if (SamuraiPvpTargeting.IsDesperate(frame))
+        {
+            _desperateUntilMs = now + SamuraiPvpTargeting.DesperateLatchMs;
+            return true;
+        }
+        return _desperateUntilMs != long.MinValue && now < _desperateUntilMs;
+    }
+
+    // 斩铁剑目标锁（参考插件 lockedCastId）：按出去被拒/被控/等动画锁期间不换人，除非出现能多秒一个的目标。
+    private ulong CurrentLeapingLock(ICombatFrame frame)
+    {
+        if (_leapingLockId == 0)
+            return 0;
+        var now = frame.Header.SampledAtMs;
+        if (now - _leapingLockAtMs > LeapingLockMs || now < _leapingLockAtMs)
+        {
+            _leapingLockId = 0;
+            return 0;
+        }
+        return _leapingLockId;
     }
 
     // 地天诊断（节流）：附近有处于地天的敌方武士时记录一次，确认帧里能读到 1240 以及规则是否确实停手/换目标。
@@ -551,11 +615,12 @@ internal sealed class SamuraiPvpPolicy
     }
 
     /// <summary>
-    /// 地天蓄势停手判定（GCD/oGCD 通道共用，结果与计时按帧维护；默认策略，无开关）：
-    /// 自动斩铁剑未暂停、斩铁剑本身就绪、自身处于地天反击姿态、且 20 米内已有我方崩破时，
-    /// 在 ChitenHoldMaxMs 内暂停 GCD 连击并让输出型 oGCD 让路，给斩铁剑留出可随时插队的空闲窗口，
-    /// 同时让地天反击继续给更多敌人挂崩破。窗口可被自保链撤销（见 <see cref="ShouldYieldToSelfSave"/>），
-    /// 斩铁剑释放或崩破/地天消失后重新具备蓄势资格。
+    /// 地天蓄势停手判定（GCD/oGCD 通道共用，按帧幂等；参考插件 WaitEvaluator.Decide）：
+    /// 自动斩铁剑未暂停、斩铁剑就绪/4 秒内转好、自身处于地天反击姿态、且当前确实有一个可斩候选时，
+    /// 只有「继续等有机会把单杀变双杀」才停手——硬门槛（读条中/地天快结束/血线 ≤50%/周围 &lt;5 人/
+    /// 一刀能真秒 ≥2）任一成立就立刻交刀；开窗后崩破剩 ≤2 秒或目标逼近 20 米上限（机会衰减）、
+    /// 出现能同刀覆盖（≤5 米）的新崩破、空等 0.4 秒没等到第 2 个、或达到 2 秒上限时结束等待。
+    /// 窗口可被自保链撤销（见 <see cref="ShouldYieldToSelfSave"/>）。
     /// </summary>
     private bool ShouldChitenHold(ICombatFrame frame, ICallbackContext context)
     {
@@ -564,7 +629,7 @@ internal sealed class SamuraiPvpPolicy
             || _leapingLbPaused
             || SettingQuery.ReadBoolOrDefault(context, SamuraiPvpSettings.LeapingPause, false))
         {
-            _chitenHoldStartMs = long.MinValue;
+            ResetLeapingWait();
             return false;
         }
         // 斩铁剑已经就绪或约 4 秒内转好时进入蓄势窗口。
@@ -575,43 +640,88 @@ internal sealed class SamuraiPvpPolicy
         var leapingDue = leapingReady || (leapingCooldownMs > 0 && leapingCooldownMs <= ChitenHoldApproachMs);
         if (!leapingDue)
         {
-            _chitenHoldStartMs = long.MinValue;
+            ResetLeapingWait();
             return false;
         }
         var now = frame.Header.SampledAtMs;
         // 刚斩完（安全停/间隔锁内）不蓄势：这一刀已经把崩破兑现，接下来该自保/连击，不该原地停手。
         if (_lastLeapingAtMs != long.MinValue && now - _lastLeapingAtMs < ChitenHoldMaxMs)
         {
-            _chitenHoldStartMs = long.MinValue;
+            ResetLeapingWait();
             return false;
         }
-        // 地天反击姿态 + 范围内已有我方崩破，是"攒崩破再一刀"的场景。
-        // 崩破剩余必须够「再等这一轮蓄势后仍能飞到落地」，否则停手只是把窗口等过期。
+        // 地天反击姿态：只有地天还挂着，下一波攻击才可能继续给更多人挂崩破。
         if (!SamuraiPvpTargeting.HasSelfStatus(frame, ChitenStatusId)
-            || !SamuraiPvpTargeting.HasOurMarkSurvivingHold(frame, ChitenHoldSurviveMarginMs))
+            || !SamuraiPvpTargeting.TryGetSelfStatusRemainingMs(frame, ChitenStatusId, out var chitenRemainMs))
         {
-            _chitenHoldStartMs = long.MinValue;
+            ResetLeapingWait();
             return false;
         }
-        // 拼命模式（综合健康度 ≤60% 随人数上抬 / 血≤35% / 蓝≤20%）不蓄势：血线低时站着停手等于站在人堆里等死。
-        if (SamuraiPvpTargeting.IsDesperate(frame))
+        // 拼命模式（含 6 秒锁存）不压手：血线低时站着停手等于站在人堆里等死。
+        if (IsDesperateLatch(frame))
         {
-            _chitenHoldStartMs = long.MinValue;
+            ResetLeapingWait();
             return false;
         }
-
-        if (_chitenHoldStartMs == long.MinValue)
+        // 动态等待决策器：必须先有一个当前最佳崩破候选（与交刀用同一套挑选/评分口径），否则谈不上等。
+        var candidate = SelectLeapingTarget(
+            frame, allowSmiteFinisher: true, CurrentLeapingLock(frame), _risk.Update(frame).Risk3s);
+        if (candidate is not { } best)
         {
-            // 首次满足条件：开启本轮蓄势窗口，抓住这一帧开始停手。
-            _chitenHoldStartMs = now;
-            _chitenHoldConsumed = false;
+            ResetLeapingWait();
+            return false;
+        }
+        // 硬性「不能等」门槛：自身读条中 / 地天快结束 / 血线 ≤50% / 周围敌人 <5 —— 等下去纯亏。
+        if (frame.Player.IsCasting == true
+            || chitenRemainMs - CastMarginMs <= 50
+            || (FrameQuery.HpPercent(frame.Player) ?? 100) <= HoldMinSelfHpPercent
+            || CountNearbyEnemies(frame, NearbyEnemyRadius) < BatchCrowdCount)
+        {
+            ResetLeapingWait();
+            return false;
+        }
+        // 当前机会已经足够好（一刀能真秒 ≥2）：双杀窗口只有一瞬间，为赌第三个再等是负期望。
+        if (best.KillCount >= Math.Max(2, OverlapReleaseCover))
+        {
+            ResetLeapingWait();
+            return false;
+        }
+        // 首次开窗：记下此刻手上的崩破 id 与时间基准。
+        if (!_waitActive)
+        {
+            CollectLeapingMarkIds(frame, _usableMarks);
+            _waitActive = true;
+            _waitOpenedAtMs = now;
+            _waitLastFreshAtMs = now;
+            _waitOpenedMarkIds.Clear();
+            foreach (var id in _usableMarks)
+                _waitOpenedMarkIds.Add(id);
             return true;
         }
-        if (_chitenHoldConsumed || now - _chitenHoldStartMs >= ChitenHoldMaxMs)
+        // 机会衰减：崩破剩余 ≤2 秒（敌人已跑远，再赌新崩破追不上）或目标接近 20 米上限（正在离开有效范围）。
+        if (best.MarkRemainMs <= CrowdHoldUrgentRemainMs
+            || best.Distance > LeapingRange - 2f)
         {
-            // 窗口到点：本轮只放行一次，直到地天/崩破/斩铁剑就绪断开后才允许下一轮，
-            // 避免周期性"停一帧打一帧"的振荡，也不会永久停手。
-            _chitenHoldConsumed = true;
+            ResetLeapingWait();
+            return false;
+        }
+        // 新崩破追踪：出现能同刀覆盖（≤5 米溅射）的新崩破 → 双杀到手，立刻交刀。
+        CollectLeapingMarkIds(frame, _usableMarks);
+        if (AnyNewMarkTogether(frame, _usableMarks, _waitOpenedMarkIds))
+        {
+            ResetLeapingWait();
+            return false;
+        }
+        // 空等早退：开窗起 0.4 秒没等到第 2 个同刀崩破 → 放刀（避免「等不出来」）。
+        if (now - _waitLastFreshAtMs >= BatchIdleGiveUpMs)
+        {
+            ResetLeapingWait();
+            return false;
+        }
+        // 最大等待 2 秒（上限、非强制）。
+        if (now - _waitOpenedAtMs >= WaitMaxMs)
+        {
+            ResetLeapingWait();
             return false;
         }
         return true;
@@ -671,7 +781,7 @@ internal sealed class SamuraiPvpPolicy
             context,
             target: null,
             distance: null,
-            hpPercent: null,
+            hpPercent: FrameQuery.HpPercent(frame.Player),
             targetHpPercent: 100,
             nearbyEnemies: 0,
             recentHpDropPercent: 0,
@@ -688,12 +798,21 @@ internal sealed class SamuraiPvpPolicy
             smiteTarget: null,
             smiteDistance: null,
             hasPurifyableDebuff: false,
-            useRoleActionContainer: false);
+            useRoleActionContainer: false,
+            risk: _risk.Update(frame).Risk3s,
+            desperate: IsDesperateLatch(frame),
+            leapingLockId: CurrentLeapingLock(frame));
         var result = SamuraiPvpOgcdRules.EvaluateLeapingLb(in ctx);
         if (result.Outcome != ResolverOutcome.Execute)
             return ResolverResult.NoDecision;
         matchedRuleId = SamuraiPvpOgcdRules.RuleLeapingLb;
-        _lastLeapingAtMs = frame.Header.SampledAtMs;
+        var now = frame.Header.SampledAtMs;
+        _lastLeapingAtMs = now;
+        _leapingLockId = result.Intent.Target.Kind == ActionTargetKind.ObjectId
+            ? result.Intent.Target.Value
+            : 0;
+        _leapingLockAtMs = now;
+        ResetLeapingWait();
         return result;
     }
 
@@ -711,8 +830,11 @@ internal sealed class SamuraiPvpPolicy
         {
             return;
         }
-        if (SelectLeapingTarget(frame) is not { } candidate)
+        if (SelectLeapingTarget(
+                frame, preferredId: CurrentLeapingLock(frame), selfRisk: _risk.Snapshot.Risk3s) is not { } candidate)
+        {
             return;
+        }
         var now = frame.Header.SampledAtMs;
         if (_lastLeapingDiagAtMs != long.MinValue && now - _lastLeapingDiagAtMs < SmiteDiagIntervalMs)
             return;
@@ -728,9 +850,11 @@ internal sealed class SamuraiPvpPolicy
             + $"splashChiten={HasChitenEnemyInLeapingSplash(frame, candidate.Target)} "
             + $"reach={TargetQuery.CanReach(frame, Leaping.Key, candidate.Target.ObjectId, true)} "
             + $"paused={ctx.LeapingPaused} hold={ctx.ChitenHold} "
-            + $"selfHp={ctx.HpPercent?.ToString() ?? "?"}% desperate={SamuraiPvpTargeting.IsDesperate(frame)} "
-            + $"landingRisk={SamuraiPvpTargeting.LandingRisk(frame, candidate.Target):0.00} "
-            + $"marks={SamuraiPvpTargeting.CountOurMarksInLeapingRange(frame)} lockElapsed={lockElapsed} "
+            + $"selfHp={ctx.HpPercent?.ToString() ?? "?"}% desperate={ctx.Desperate} "
+            + $"risk={ctx.Risk} landingRisk={candidate.LandingRisk:0.00} frontLine={candidate.FrontLine:0.00} "
+            + $"score={candidate.Score:0} "
+            + $"marks={SamuraiPvpTargeting.CountOurMarksInLeapingRange(frame)} "
+            + $"lock={ctx.LeapingLockId} lockElapsed={lockElapsed} wait={_waitActive} "
             + $"window[remain={window.GcdRemainingMs} gcd={window.CanSubmitGcd} ogcd={window.CanSubmitOgcd} "
             + $"idle={window.CanSubmitIdleOgcd} weaves={window.WeavesThatFit}] "
             + $"rule={matchedRuleId ?? "none"} outcome={result.Outcome}");

@@ -70,6 +70,40 @@ internal static class SamuraiPvpTargeting
     public const int DesperateHardMpPercent = 20;
     // PvP 满蓝 10000：蓝 ≤20%（2000）恰好等于一次自愈/净化的消耗，放不出下一张牌。
     public const int PvpMaxMp = 10_000;
+    // 阵型聚类 / 前沿深度（参考插件 Watcher.RecountClusters）：12 米连通敌人算同一坨，
+    // FrontLine = 沿「我 → 目标」轴目标背后同群人数 / 同群其他人数（1 = 最前沿，0.5 = 阵型正中）。
+    public const float ClusterRadius = 12f;
+    // 候选评分权重（参考插件 ScoreSplit / Configuration 默认值）：
+    public const float SplashAoeWeight = 40f;
+    public const float FrontLineWeight = 80f;
+    public const float LandingDepthWeight = 0.10f;
+    public const float HealerKillBonus = 120f;
+    public const float TankPriorityCost = 300f;
+    public const float WoundedWeight = 120f;
+    public const float MaturePenaltyPerSec = 600f;
+    public const float SweetDistance = 11f;
+    public const float SweetPenaltyPerYalm = 5f;
+    public const float ShieldCost = 80f;
+    public const float ChitenPenalty = 150f;
+    public const float RiskCostScale = 150f;
+    // 崩破龄门槛（参考插件 MinKuzushiAge / HighSelfSaveAgeGate / DesperateAgeGate / MaxKuzushiAgeAtCast）：
+    public const long HighSelfSaveAgeGateMs = 600;
+    public const long DesperateAgeGateMs = 150;
+    public const long MaxKuzushiAgeMs = 2_000;
+    public const long DecisionBudgetMs = 1_600;
+    public const long UrgentRemainMarginMs = 300;
+    public const long CastMarginMs = 350;
+    public const long CloseHoldSecondsMs = 350;
+    // 贴脸缓冲（参考插件 MinCastDistance）：8 米内先等拉开，除非快过期/预算用尽/能一刀多杀。
+    public const float MinCastDistance = 8f;
+    // 动态等待决策器参数（参考插件 WaitEvaluator / Configuration 默认值）：
+    public const long WaitMaxMs = 2_000;
+    public const int BatchCrowdCount = 5;
+    public const long BatchIdleGiveUpMs = 400;
+    public const long CrowdHoldUrgentRemainMs = 2_000;
+    public const int HoldMinSelfHpPercent = 50;
+    public const int OverlapReleaseCover = 2;
+    public const long DesperateLatchMs = 6_000;
 
     private const long ComboMemoryMs = 5_000;
 
@@ -602,21 +636,178 @@ internal static class SamuraiPvpTargeting
     public static bool HasOurMark(ICombatFrame frame, ulong targetObjectId) =>
         TryGetOurMarkRemainingMs(frame, targetObjectId, out _);
 
+    /// <summary>斩铁剑候选（含落点风险、阵型前沿与综合评分，参考插件 Candidate + ScoreSplit）。</summary>
+    public readonly record struct LeapingSelection(
+        EntitySnapshot Target,
+        int KillCount,
+        bool FinisherKill,
+        int TargetHpPercent,
+        int CutPercent,
+        float Distance,
+        long MarkRemainMs,
+        float LandingRisk,
+        float FrontLine,
+        double Score);
+
     /// <summary>
-    /// 选择斩铁剑主目标：仅考虑带有我方崩破且在 20 米内的敌方玩家，按期望可斩杀数、主目标能否被斩杀、
-    /// 目标生命百分比择优。期望可斩杀数 = 溅射范围内直接斩杀人数 + 主目标差一口气但能被猛击补掉的人头。
-    /// 带有免死/无敌/保护的目标不会被选作主目标，刚挂上不足 0.4 秒的崩破不交刀。
+    /// 崩破龄门槛（毫秒）：常规 0.4 秒（服务端还没认的刚挂窗口）；高自保职业（坦克/治疗）抬到 0.6 秒，
+    /// 让对方先把盾暴露出来；拼命模式压到 0.15 秒，不能为了等熟把自己等死。
     /// </summary>
-    public static (EntitySnapshot Target, int KillCount, bool FinisherKill, int TargetHpPercent, int CutPercent)?
-        SelectLeapingTarget(ICombatFrame frame, bool allowSmiteFinisher = true)
+    public static long AgeGateMs(in EntitySnapshot target, bool desperate)
     {
-        EntitySnapshot? best = null;
-        var bestKills = 0;
-        var bestCenterKill = false;
-        var bestFinisherKill = false;
-        var bestHpPercent = int.MaxValue;
-        var bestCutPercent = 0;
-        var bestDistance = float.MaxValue;
+        if (desperate)
+            return DesperateAgeGateMs;
+        if (target.Role is JobRole.Tank or JobRole.Healer)
+            return HighSelfSaveAgeGateMs;
+        return MarkMinAgeMs;
+    }
+
+    /// <summary>
+    /// 敌群前沿度（0~1，参考插件 RecountClusters）：12 米连通分量聚类（木人不参与），
+    /// 沿「我 → 目标」轴统计目标背后（>1 米容差）同群人数 / 同群其他人数。
+    /// 1 = 目标是最靠我这排（打它不用扎进阵型），0.5 = 阵型正中，0 = 落单或不在群里。
+    /// </summary>
+    public static float FrontLine(ICombatFrame frame, in EntitySnapshot target)
+    {
+        if (target.PositionYalms is not { } targetPosition || frame.Player.PositionYalms is not { } selfPosition)
+            return 0f;
+        var axis = targetPosition - selfPosition;
+        var axisLength = axis.Length();
+        if (axisLength < 0.01f)
+            return 0f;
+        axis /= axisLength;
+
+        var entities = frame.Entities.Span;
+        var n = entities.Length;
+        if (n == 0)
+            return 0f;
+        if (n > 256)
+            return FrontLineByRadius(frame, target, targetPosition, axis);
+
+        var targetIndex = -1;
+        for (var i = 0; i < n; i++)
+        {
+            if (entities[i].ObjectId == target.ObjectId)
+            {
+                targetIndex = i;
+                break;
+            }
+        }
+        if (targetIndex < 0)
+            return 0f;
+
+        Span<int> queue = stackalloc int[n];
+        Span<byte> visited = stackalloc byte[n];
+        var head = 0;
+        var tail = 0;
+        queue[tail++] = targetIndex;
+        visited[targetIndex] = 1;
+        var clusterSize = 1;
+        while (head < tail)
+        {
+            var current = queue[head++];
+            if (entities[current].PositionYalms is not { } currentPosition)
+                continue;
+            for (var j = 0; j < n; j++)
+            {
+                if (visited[j] != 0 || j == current)
+                    continue;
+                if (!IsEnemyPlayer(frame, entities[j]) || entities[j].IsDummy == true)
+                    continue;
+                if (entities[j].PositionYalms is not { } otherPosition)
+                    continue;
+                if (Vector3.DistanceSquared(currentPosition, otherPosition) > ClusterRadius * ClusterRadius)
+                    continue;
+                visited[j] = 1;
+                queue[tail++] = j;
+                clusterSize++;
+            }
+        }
+        if (clusterSize <= 1)
+            return 0f;
+
+        var peers = 0;
+        var behind = 0;
+        for (var m = 0; m < tail; m++)
+        {
+            var j = queue[m];
+            if (j == targetIndex || entities[j].PositionYalms is not { } peerPosition)
+                continue;
+            peers++;
+            if (Vector3.Dot(peerPosition - targetPosition, axis) > 1f)
+                behind++;
+        }
+        return peers == 0 ? 0f : (float)behind / peers;
+    }
+
+    // 实体超过 256 个时的降级路径：不做 BFS，直接用 12 米邻域近似敌群。
+    private static float FrontLineByRadius(
+        ICombatFrame frame,
+        in EntitySnapshot target,
+        Vector3 targetPosition,
+        Vector3 axis)
+    {
+        var peers = 0;
+        var behind = 0;
+        foreach (ref readonly var entity in frame.Entities.Span)
+        {
+            if (entity.ObjectId == target.ObjectId || !IsEnemyPlayer(frame, entity) || entity.IsDummy == true)
+                continue;
+            if (entity.PositionYalms is not { } position)
+                continue;
+            if (Vector3.Distance(position, targetPosition) > ClusterRadius)
+                continue;
+            peers++;
+            if (Vector3.Dot(position - targetPosition, axis) > 1f)
+                behind++;
+        }
+        return peers == 0 ? 0f : (float)behind / peers;
+    }
+
+    /// <summary>以目标为中心 5 米溅射圈内的其他敌人数（不含目标自己，用于评分里的 AoE 收益）。</summary>
+    public static int CountEnemiesInSplash(ICombatFrame frame, in EntitySnapshot mainTarget)
+    {
+        if (mainTarget.PositionYalms is not { } center)
+            return 0;
+        var count = 0;
+        foreach (ref readonly var entity in frame.Entities.Span)
+        {
+            if (entity.ObjectId == mainTarget.ObjectId || !IsEnemyPlayer(frame, entity))
+                continue;
+            if (entity.PositionYalms is not { } position)
+                continue;
+            if (Vector3.Distance(center, position) <= LeapingSplashRadius)
+                count++;
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// 选择斩铁剑主目标：仅考虑带有我方崩破且在 20 米内的敌方玩家。
+    /// 硬门槛：崩破剩余够飞到落地、龄过门槛（高自保职业 0.6 秒）、不超 2 秒过熟上限、
+    /// 目标未被免死/无敌/保护挡住；再按插件 ScoreSplit 综合评分（期望击杀 ×1000 为主项，
+    /// 熟度/距离甜区/带盾/残血/地天/范围/前沿/奶妈/坦克/风险成本打破同分）。
+    /// preferredId 非 0 时，只要它仍合法且期望击杀数不低于更高分候选，就保持锁定不换人。
+    /// </summary>
+    public static LeapingSelection? SelectLeapingTarget(
+        ICombatFrame frame,
+        bool allowSmiteFinisher = true,
+        ulong preferredId = 0,
+        SamuraiPvpRiskLevel selfRisk = SamuraiPvpRiskLevel.Unknown)
+    {
+        var desperate = IsDesperate(frame);
+        var selfRisk01 = selfRisk switch
+        {
+            SamuraiPvpRiskLevel.High => 1.00f,
+            SamuraiPvpRiskLevel.Mid => 0.50f,
+            SamuraiPvpRiskLevel.Low => 0.15f,
+            _ => 0.40f,
+        };
+        var chitenRemainMs = TryGetSelfStatusRemainingMs(frame, SamuraiPvpActions.ChitenStatusId, out var chitenRemain)
+            ? chitenRemain
+            : 0;
+        LeapingSelection? best = null;
+        var bestLocked = false;
         foreach (ref readonly var entity in frame.Entities.Span)
         {
             if (!IsEnemyPlayer(frame, entity))
@@ -628,14 +819,18 @@ internal static class SamuraiPvpTargeting
             if (HitboxDistance(frame, entity) is not { } distance || distance > LeapingRange)
                 continue;
             // 崩破剩余时间必须够斩铁剑飞到并落地，否则落地时崩破已过期，只吃普通伤害。
-            if (TryGetOurMarkRemainingMs(frame, entity.ObjectId, out var markRemainMs))
-            {
-                if (markRemainMs < NeedMarkRemainMs(distance))
-                    continue;
-                // 刚挂上不足 0.4 秒：服务端可能还没认（或正处于重挂窗口），此时交刀会被按无崩破结算。
-                if (markRemainMs > MarkDurationMs - MarkMinAgeMs)
-                    continue;
-            }
+            if (!TryGetOurMarkRemainingMs(frame, entity.ObjectId, out var markRemainMs))
+                continue;
+            if (markRemainMs < NeedMarkRemainMs(distance))
+                continue;
+            var markAgeMs = MarkDurationMs - markRemainMs;
+            var ageGateMs = AgeGateMs(entity, desperate);
+            // 刚挂上不足门槛（常规 0.4 秒 / 高自保职业 0.6 秒）：服务端可能还没认，先不交刀。
+            if (markAgeMs < ageGateMs)
+                continue;
+            // 崩破过熟（龄 > 2 秒）：临按前可能已过期，满槽留给下一个崩破。
+            if (markAgeMs > MaxKuzushiAgeMs)
+                continue;
 
             var scan = SamuraiPvpMitigation.Scan(frame, entity);
             if (scan.Blocked)
@@ -646,28 +841,83 @@ internal static class SamuraiPvpTargeting
             var finisherKill = allowSmiteFinisher && !centerKill && CanFinishWithSmite(frame, entity, scan);
             if (finisherKill)
                 kills++;
+            // 贴身缓冲（参考插件 MinCastDistance / CloseHoldSeconds）：目标比 8 米还近时先等他被后摇/位移拉开，
+            // 最多等 CloseHoldSeconds（0.35 秒，按崩破龄计时）。一刀能真秒 ≥2、崩破告急（Urgent）、
+            // 或决策预算用尽（龄 ≥1.6 秒）都不缓冲，直接斩——双杀窗口只有一瞬间，等 = 两个人一起散开。
+            var overlapRelease = kills >= Math.Max(2, OverlapReleaseCover);
+            var overdue = markAgeMs >= DecisionBudgetMs;
+            var urgent = markRemainMs <= NeedMarkRemainMs(distance) + UrgentRemainMarginMs;
+            var closeHoldMs = Math.Clamp(CloseHoldSecondsMs, 0L, 1_000L);
+            if (MinCastDistance > 0.1f
+                && distance < MinCastDistance
+                && !overlapRelease
+                && !urgent
+                && !overdue
+                && markAgeMs < ageGateMs + closeHoldMs
+                && markRemainMs > NeedMarkRemainMs(distance) + CastMarginMs + closeHoldMs)
+            {
+                continue;
+            }
             var hpPercent = FrameQuery.HpPercent(entity) ?? 101;
             var cutPercent = (int)MathF.Round(scan.Cut * 100f);
-            var better = best is null
-                || kills > bestKills
-                || (kills == bestKills && centerKill && !bestCenterKill)
-                || (kills == bestKills && centerKill == bestCenterKill && hpPercent < bestHpPercent)
-                || (kills == bestKills && centerKill == bestCenterKill && hpPercent == bestHpPercent && distance < bestDistance);
+            var landingRisk = LandingRisk(frame, entity);
+            var frontLine = FrontLine(frame, entity);
+            var splashEnemies = CountEnemiesInSplash(frame, entity);
+            var score = ScoreLeapingCandidate(
+                distance, kills, splashEnemies, hpPercent, markAgeMs, ageGateMs, scan, entity,
+                landingRisk, frontLine, selfRisk01, chitenRemainMs);
+            var locked = preferredId != 0 && entity.ObjectId == preferredId;
+            bool better;
+            if (best is not { } current)
+                better = true;
+            else if (locked && !bestLocked)
+                better = kills >= current.KillCount;
+            else if (!locked && bestLocked)
+                better = kills > current.KillCount;
+            else
+                better = score > current.Score;
             if (better)
             {
-                best = entity;
-                bestKills = kills;
-                bestCenterKill = centerKill;
-                bestFinisherKill = finisherKill;
-                bestHpPercent = hpPercent;
-                bestCutPercent = cutPercent;
-                bestDistance = distance;
+                best = new LeapingSelection(
+                    entity, kills, finisherKill, hpPercent, cutPercent, distance, markRemainMs,
+                    landingRisk, frontLine, score);
+                bestLocked = locked;
             }
         }
+        return best;
+    }
 
-        return best is { } target
-            ? (target, bestKills, bestFinisherKill, FrameQuery.HpPercent(target) ?? 101, bestCutPercent)
-            : null;
+    // 候选综合评分（参考插件 ScoreSplit）：期望击杀数是绝对主项（1000 分/人），其余只打破同分。
+    private static double ScoreLeapingCandidate(
+        float distance,
+        int kills,
+        int splashEnemies,
+        int hpPercent,
+        long markAgeMs,
+        long ageGateMs,
+        in MitigationScan scan,
+        in EntitySnapshot entity,
+        float landingRisk,
+        float frontLine,
+        float selfRisk01,
+        long chitenRemainMs)
+    {
+        var gain = kills * 1000.0
+            + splashEnemies * SplashAoeWeight
+            + frontLine * FrontLineWeight
+            + (entity.Role == JobRole.Healer ? HealerKillBonus : 0.0);
+        var mature = markAgeMs >= ageGateMs
+            ? 0.0
+            : (ageGateMs - markAgeMs) / 1000.0 * MaturePenaltyPerSec;
+        var sweet = MathF.Abs(distance - SweetDistance) * SweetPenaltyPerYalm;
+        var shield = scan.Count > 0 || scan.ShieldAbsorb > 0f ? ShieldCost : 0.0;
+        var wounded = hpPercent / 100.0 * WoundedWeight;
+        var chiten = chitenRemainMs > 2_000 ? ChitenPenalty : 0.0;
+        var tank = entity.Role == JobRole.Tank ? TankPriorityCost : 0.0;
+        var worstRisk = MathF.Max(landingRisk, selfRisk01);
+        var riskCost = kills < 2 ? worstRisk * RiskCostScale : 0.0;
+        var cost = mature + sweet + shield + wounded + chiten + tank + riskCost;
+        return gain - cost;
     }
 
     /// <summary>
@@ -803,7 +1053,8 @@ internal static class SamuraiPvpTargeting
     /// 斩铁剑落点风险（0~1，参考插件 LandingRiskOf）：斩铁剑跃向目标落地，落点就是目标位置。
     /// 密度 0.45（落点 10 米内敌人数，1 人常态不加分、5 人封顶）
     /// + 孤立 0.25（落点 10 米内队友数，0 友拉满、2 友归零）
-    /// + 残血 0.20（自身血量 60% 以上不加分、0% 拉满）。
+    /// + 残血 0.20（自身血量 60% 以上不加分、0% 拉满）
+    /// + 阵型深度 0.10（1 − 前沿度，落点在敌群越深越危险）。
     /// </summary>
     public static float LandingRisk(ICombatFrame frame, in EntitySnapshot target)
     {
@@ -814,7 +1065,11 @@ internal static class SamuraiPvpTargeting
         var isolation = Math.Clamp(1f - allies / 2f, 0f, 1f);
         var hp = FrameQuery.HpPercent(frame.Player) ?? 100;
         var frail = Math.Clamp(1f - hp / 60f, 0f, 1f);
-        return Math.Clamp(0.45f * density + 0.25f * isolation + 0.20f * frail, 0f, 1f);
+        var depth = Math.Clamp(1f - FrontLine(frame, target), 0f, 1f);
+        return Math.Clamp(
+            0.45f * density + 0.25f * isolation + 0.20f * frail + LandingDepthWeight * depth,
+            0f,
+            1f);
     }
 
     /// <summary>
@@ -892,6 +1147,57 @@ internal static class SamuraiPvpTargeting
                 count++;
         }
         return count;
+    }
+
+    /// <summary>收集射程内可打的崩破候选 id（我方崩破、未被地天保护，供动态等待追踪新崩破）。</summary>
+    public static void CollectLeapingMarkIds(ICombatFrame frame, List<ulong> ids)
+    {
+        ids.Clear();
+        foreach (ref readonly var entity in frame.Entities.Span)
+        {
+            if (!IsEnemyPlayer(frame, entity) || IsUnderChiten(frame, entity.ObjectId))
+                continue;
+            if (HitboxDistance(frame, entity) is not { } distance || distance > LeapingRange)
+                continue;
+            if (HasOurMark(frame, entity.ObjectId))
+                ids.Add(entity.ObjectId);
+        }
+    }
+
+    /// <summary>
+    /// 当前可打崩破里是否出现了能与已有崩破同刀覆盖（相距 ≤5 米溅射圈）的新崩破；
+    /// 覆盖不到的新崩破记入 opened，避免下一帧又被当成「新」。
+    /// </summary>
+    public static bool AnyNewMarkTogether(ICombatFrame frame, List<ulong> usable, HashSet<ulong> opened)
+    {
+        foreach (var id in usable)
+        {
+            if (opened.Contains(id))
+                continue;
+            foreach (var other in usable)
+            {
+                if (other == id)
+                    continue;
+                if (MarkDistance(frame, id, other) <= LeapingSplashRadius)
+                    return true;
+            }
+            opened.Add(id);
+        }
+        return false;
+    }
+
+    private static float MarkDistance(ICombatFrame frame, ulong a, ulong b)
+    {
+        Vector3? pa = null;
+        Vector3? pb = null;
+        foreach (ref readonly var entity in frame.Entities.Span)
+        {
+            if (entity.ObjectId == a)
+                pa = entity.PositionYalms;
+            else if (entity.ObjectId == b)
+                pb = entity.PositionYalms;
+        }
+        return pa is { } x && pb is { } y ? Vector3.Distance(x, y) : float.MaxValue;
     }
 
     /// <summary>目标是否正在读条。</summary>

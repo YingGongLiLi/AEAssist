@@ -96,7 +96,10 @@ internal readonly ref struct SamuraiPvpOgcdContext
         bool stunReady = false,
         long guardRemainingMs = 0,
         float enemyCentroidDistance = float.MaxValue,
-        bool castUnstable = false)
+        bool castUnstable = false,
+        SamuraiPvpRiskLevel risk = SamuraiPvpRiskLevel.Unknown,
+        bool desperate = false,
+        ulong leapingLockId = 0)
     {
         Frame = frame;
         Context = context;
@@ -131,6 +134,9 @@ internal readonly ref struct SamuraiPvpOgcdContext
         GuardRemainingMs = guardRemainingMs;
         EnemyCentroidDistance = enemyCentroidDistance;
         CastUnstable = castUnstable;
+        Risk = risk;
+        Desperate = desperate;
+        LeapingLockId = leapingLockId;
     }
 
     public readonly ICombatFrame Frame;
@@ -175,4 +181,10 @@ internal readonly ref struct SamuraiPvpOgcdContext
     public readonly float EnemyCentroidDistance;
     /// <summary>玩家刚移动过（尚未停稳 CastStationaryMs）：明镜输出模式此时不主动开，避免开出来读不出天道雪月花。</summary>
     public readonly bool CastUnstable;
+    /// <summary>自身生存风险主档（3 秒档，含逼近速度模型）：供斩铁剑评分里的自身风险成本。</summary>
+    public readonly SamuraiPvpRiskLevel Risk;
+    /// <summary>拼命模式（含 6 秒锁存）：健康度低/蓝见底/被围时不再「等一等」。</summary>
+    public readonly bool Desperate;
+    /// <summary>斩铁剑目标锁（参考插件 lockedCastId）：提交后 600ms 内保持同一目标，除非新目标能多杀。</summary>
+    public readonly ulong LeapingLockId;
 }

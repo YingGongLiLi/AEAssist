@@ -261,7 +261,10 @@ internal static class SamuraiPvpOgcdRules
         // 浴血：正常抬高预期阈值（等更多人上当吃崩破）；血线快速掉到 ≤50% 时只要有带崩破的目标就斩。
         var roleKey = ResolveRoleKey(in ctx);
         var allowSmiteFinisher = roleKey is not (SamuraiPvpSettings.RoleActionSwift or SamuraiPvpSettings.RoleActionBloodbath);
-        if (SelectLeapingTarget(ctx.Frame, allowSmiteFinisher) is not { } selected)
+        // 拼命模式（含 6 秒锁存）：不再「让一让」，也不等熟/不等拉开——已经快死了，这一刀是换命/止损。
+        var desperate = ctx.Desperate || SamuraiPvpTargeting.IsDesperate(ctx.Frame);
+        // 传入目标锁（600ms 内保持同一目标）与自身风险档（进入候选综合评分的风险成本）。
+        if (SelectLeapingTarget(ctx.Frame, allowSmiteFinisher, ctx.LeapingLockId, ctx.Risk) is not { } selected)
             return ResolverResult.NoDecision;
         // 斩铁剑 5 米溅射会波及主目标旁边的敌人：若旁边有处于地天的敌方武士，这一刀不打。
         if (HasChitenEnemyInLeapingSplash(ctx.Frame, selected.Target))
@@ -281,7 +284,6 @@ internal static class SamuraiPvpOgcdRules
 
         // 安全门槛（参考 OTFFXIVTools.PvpZantetsuken）：拼命模式下不再「让一让」——已经快死了，
         // 这一刀是换命/止损；其余情况先过两道「送人头」拦截：
-        var desperate = SamuraiPvpTargeting.IsDesperate(ctx.Frame);
         var targetDistance = SamuraiPvpTargeting.HitboxDistance(ctx.Frame, selected.Target) ?? ctx.Distance ?? 0f;
         // 1) 被围攻收手：目标周围 12 米内我方 ≥ 敌方×3、血量 ≤80%、不在射程边缘 → 队友会先收掉，省下极限槽。
         if (!desperate
@@ -293,7 +295,7 @@ internal static class SamuraiPvpOgcdRules
         //    单杀跳进去大概率是自己换一个，不划算。
         if (!desperate
             && selected.KillCount < 2
-            && SamuraiPvpTargeting.LandingRisk(ctx.Frame, selected.Target) >= SamuraiPvpTargeting.LandingRiskHigh)
+            && selected.LandingRisk >= SamuraiPvpTargeting.LandingRiskHigh)
         {
             return ResolverResult.NoDecision;
         }

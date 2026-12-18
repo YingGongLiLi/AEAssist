@@ -314,11 +314,11 @@ internal sealed class AcrHubWindow
             });
     }
 
-    // PvP 专属页只在 PvP 模式下出现；PvE 模式概览不显示任何 PvP 内容。
+    // PvP 专属页只在 PvP 模式下出现；离开 PvP 进入 PvE 后只保留「PvP 复盘」入口（宿主留存的上一场复盘，仍可复制给 AI）。
     internal PvpHubPages BuildPvpHubPages(IRotationUiSession session, LoadedRotation? rotation = null)
     {
         if (!IsPvpModeActive())
-            return PvpHubPages.None;
+            return new PvpHubPages(false, false, false, Recap: !string.IsNullOrEmpty(RememberedPvpRecap()));
         // 复盘页只在当前 ACR 声明了复盘生成器时出现：第三方 ACR 不声明时不会出现空按钮。
         var hasRecap = rotation?.Rotation.SupportsRecap == true;
         return new PvpHubPages(
@@ -328,14 +328,12 @@ internal sealed class AcrHubWindow
             Recap: hasRecap);
     }
 
-    private bool IsPvpModeActive()
-    {
-        var pvp = _pvpMode ?? App.GetService<PvpModeService>();
-        if (pvp is not null)
-            return pvp.IsPvpMode;
-        // 无 PvpModeService 的环境（精简测试）退化为不存在 PvP 模式。
-        return false;
-    }
+    // 无 PvpModeService 的环境（精简测试）退化为不存在 PvP 模式。
+    private PvpModeService? ResolvePvpMode() => _pvpMode ?? App.GetService<PvpModeService>();
+
+    private bool IsPvpModeActive() => ResolvePvpMode()?.IsPvpMode ?? false;
+
+    private string RememberedPvpRecap() => ResolvePvpMode()?.LastPvpRecapMarkdown ?? string.Empty;
 
     private void DrawPvpPage(IRotationUiSession session, string pageKey, LoadedRotation? rotation)
     {
@@ -357,18 +355,22 @@ internal sealed class AcrHubWindow
     }
 
     // PvP 复盘页：内容由 ACR 侧生成，宿主只提供按钮与剪贴板。
+    // PvP 模式下取当前 ACR 的实时复盘；切回 PvE 后当前 ACR 换成 PvE 包，改用宿主留存的上一场 PvP 复盘。
     private void DrawRecapPage(LoadedRotation? rotation)
     {
+        var pvpActive = IsPvpModeActive();
         using (UiColors.Push(ImGuiCol.Text, UiColors.TextMuted()))
-            UiText.Wrapped(App.Loc("combat.hub_pvp_recap_hint"));
+            UiText.Wrapped(App.Loc(pvpActive ? "combat.hub_pvp_recap_hint" : "combat.hub_pvp_recap_last_hint"));
         UiLayout.Spacer();
 
         var nowMs = _clock?.ElapsedMs ?? (long)(ImGui.GetTime() * 1000.0);
         if (ScaledButton.Draw(App.Loc("combat.timeline_copy_recap"))) // 复制复盘给 AI
         {
-            if (rotation?.Rotation.SupportsRecap == true)
+            var live = rotation?.Rotation.SupportsRecap == true;
+            var markdown = live ? rotation!.Rotation.BuildRecapMarkdown() : RememberedPvpRecap();
+            if (live || !string.IsNullOrEmpty(markdown))
             {
-                ImGui.SetClipboardText(rotation.Rotation.BuildRecapMarkdown());
+                ImGui.SetClipboardText(markdown);
                 _recapCopyToast.Show(App.Loc("combat.copied_toast"), nowMs); // 已复制
             }
             else

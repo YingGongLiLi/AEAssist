@@ -364,6 +364,7 @@
   "combat.hub_pvp_target_hint": "由当前 PvP 职业包提供：PvP 自动选敌与选敌优先级。",
   "combat.hub_pvp_recap_hint": "由当前 PvP 职业包记录最近出手的规则、动作、血量、敌人数与位置态势，复制后可直接交给 AI 分析。",
   "combat.hub_pvp_recap_empty": "当前 ACR 未提供 PvP 复盘。",
+  "combat.hub_pvp_recap_last_hint": "已离开 PvP 区域：这里保留上一场 PvP 的复盘，仍可复制给 AI 分析；进入下一场 PvP 后会更新。",
   "combat.hub_badge_popped": "[独立]",
   "combat.hub_changelog_empty": "当前 ACR 未声明更新日志。",
   "combat.hub_settings_empty": "当前 ACR 未声明可配置项。",

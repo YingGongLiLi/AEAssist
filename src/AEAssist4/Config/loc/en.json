@@ -364,6 +364,7 @@
   "combat.hub_pvp_target_hint": "Provided by the current PvP rotation: PvP auto targeting and target priority.",
   "combat.hub_pvp_recap_hint": "The current PvP rotation records recent rules, actions, HP, nearby enemies and movement state; copy the result to hand it to an AI.",
   "combat.hub_pvp_recap_empty": "This ACR does not provide a PvP recap.",
+  "combat.hub_pvp_recap_last_hint": "You have left the PvP area: the recap of your last PvP session is kept here and can still be copied for AI analysis; it updates on your next PvP session.",
   "combat.hub_badge_popped": "[Popped]",
   "combat.hub_changelog_empty": "This ACR does not declare a changelog.",
   "combat.hub_settings_empty": "This ACR does not declare any settings.",

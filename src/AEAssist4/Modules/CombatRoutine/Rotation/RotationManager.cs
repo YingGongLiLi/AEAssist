@@ -162,6 +162,10 @@ public sealed class RotationManager : IDisposable
                 CoreLogger.Info($"Rotation {rotation.Key} kind={rotation.Kind} does not match current mode {(isPvp ? "PvP" : "PvE")}; switching rotation.");
             else
                 CoreLogger.Warning($"Rotation {rotation.Key} no longer supports current job {current}; exiting rotation.");
+            // 离开 PvP 模式前先把当前 PvP ACR 的复盘留存在宿主：切回 PvE 后当前 rotation 换成 PvE 包，
+            // 总览仍要保留「PvP 复盘」入口，让用户能复制上一场复盘给 AI。
+            if (!isPvp && RotationModes.IsPvpKind(rotation.Kind) && rotation.Rotation.SupportsRecap)
+                _pvpMode?.RememberPvpRecap(rotation.Rotation.BuildRecapMarkdown());
             InvokeLifecycle(rotation, PackageCallbackKind.Exit, rotation.Rotation.OnExit);
             SetCurrentRotation(null);
             RestoreOrSelectFallbackRotation(current);

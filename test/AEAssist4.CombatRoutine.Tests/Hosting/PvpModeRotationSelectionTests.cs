@@ -45,6 +45,24 @@ public sealed class PvpModeRotationSelectionTests
     }
 
     [Fact]
+    public void LeavingPvpRemembersLastPvpRecapForPveMode()
+    {
+        using var harness = new Harness(pvpRecapMarkdown: "recap-body");
+
+        // PvP 模式中复盘由当前 PvP rotation 实时提供，宿主尚未留存。
+        harness.SetPvp(true);
+        harness.Manager.ProcessFrameRequests();
+        Assert.Equal(PvpKey, harness.Manager.Snapshot.CurrentRotationKey);
+        Assert.Equal(string.Empty, harness.PvpMode.LastPvpRecapMarkdown);
+
+        // 切回 PvE：当前 rotation 换成 PvE 包，离开前已把上一场 PvP 复盘留存到宿主，供总览继续复制。
+        harness.SetPvp(false);
+        harness.Manager.ProcessFrameRequests();
+        Assert.Equal(PveKey, harness.Manager.Snapshot.CurrentRotationKey);
+        Assert.Equal("recap-body", harness.PvpMode.LastPvpRecapMarkdown);
+    }
+
+    [Fact]
     public void EnteringPvpWithoutMatchingPvpRotationClearsRotationAndRestoresPveOnExit()
     {
         using var harness = new Harness(emitPvpPackage: false);
@@ -154,7 +172,7 @@ public sealed class PvpModeRotationSelectionTests
         public PvpModeService PvpMode { get; }
         public StubClientState ClientState { get; }
 
-        public Harness(bool emitPvpPackage = true, bool initialPvp = false)
+        public Harness(bool emitPvpPackage = true, bool initialPvp = false, string? pvpRecapMarkdown = null)
         {
             _isPvp = initialPvp;
             var pluginDir = Path.Combine(_directory.Path, "bin", "plugin");
@@ -220,7 +238,7 @@ public sealed class PvpModeRotationSelectionTests
 
             EmitPackage(acrRoot, "PvePack", "test.pve", "pve", "PvE Main", "Combat");
             if (emitPvpPackage)
-                EmitPackage(acrRoot, "PvpPack", "test.pvp", "pvp", "PvP Main", "PvP");
+                EmitPackage(acrRoot, "PvpPack", "test.pvp", "pvp", "PvP Main", "PvP", pvpRecapMarkdown);
 
             Manager.ReloadAll();
         }
@@ -264,11 +282,12 @@ public sealed class PvpModeRotationSelectionTests
         public void RaiseLeavePvp() => LeavePvP?.Invoke();
     }
 
-    private static void EmitPackage(string acrRoot, string folderName, string packageId, string rotationId, string displayName, string kind)
+    private static void EmitPackage(string acrRoot, string folderName, string packageId, string rotationId, string displayName, string kind, string? recapMarkdown = null)
     {
         var packageDir = Path.Combine(acrRoot, folderName);
         Directory.CreateDirectory(packageDir);
         var outputPath = Path.Combine(packageDir, folderName + ".dll");
+        var recapChain = recapMarkdown is null ? string.Empty : $".RecapMarkdown(() => \"{recapMarkdown}\")";
         var source = $$"""
             using System.Collections.Generic;
             using AEAssist4.CombatRoutine.Contracts;
@@ -287,7 +306,7 @@ public sealed class PvpModeRotationSelectionTests
                 ];
 
                 public Rotation CreateRotation(RotationId rotationId) =>
-                    Rotation.Create().Resolver(ResolverLane.Gcd, "noop", (_, _) => ResolverResult.NoDecision);
+                    Rotation.Create().Resolver(ResolverLane.Gcd, "noop", (_, _) => ResolverResult.NoDecision){{recapChain}};
             }
             """;
 

@@ -36,6 +36,15 @@ public sealed class PvpModeService : IDisposable
     /// <summary>当前是否处于 PvP 模式（加载启动检测、区域切换事件与每帧 Refresh 共同维护）。</summary>
     public bool IsPvpMode => _isPvpMode;
 
+    /// <summary>
+    /// 最近一次离开 PvP 模式时留存的上一场 PvP 复盘 Markdown：切回 PvE 后当前 ACR 换成 PvE 包，
+    /// 但宿主总览仍要让用户打开「PvP 复盘」页复制这份复盘给 AI。没有留存时为空串。
+    /// </summary>
+    public string LastPvpRecapMarkdown { get; private set; } = string.Empty;
+
+    /// <summary>离开 PvP 模式前缓存当前 PvP ACR 的复盘文本；空串表示清空（没有可留存的复盘）。</summary>
+    public void RememberPvpRecap(string? markdown) => LastPvpRecapMarkdown = markdown ?? string.Empty;
+
     /// <summary>模式切换时触发：参数为切换后的模式（true = PvP）。</summary>
     public event Action<bool>? ModeChanged;
 

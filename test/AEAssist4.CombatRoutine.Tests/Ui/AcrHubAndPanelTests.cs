@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using AEAssist4.CombatRoutine.Contracts;
 using AEAssist4.CombatRoutine.Ui;
+using AEAssist4.Framework.MemApi;
 using AEAssist4.Framework.Windows;
 using AEAssist4.ImGuiEx.Controls;
 using AEAssist4.ImGuiEx.Safety;
@@ -205,6 +206,36 @@ public sealed class AcrHubAndPanelTests
             descriptors, [], layout, key => key,
             pvpPages: new AcrHubWindow.PvpHubPages(true, true, true));
         Assert.DoesNotContain(withoutRecap, e => e.PvpPageKey == AcrHubWindow.PvpRecapPageKey);
+    }
+
+    [Fact]
+    public void PveModeKeepsLastPvpRecapPageReachableAfterLeavingPvp()
+    {
+        var duty = DispatchProxyStub.Create<IMemApiDuty>((_, _) => false);
+        using var pvpMode = new PvpModeService(duty);
+        var hub = new AcrHubWindow(null!, null, new HotkeyIconSkin(null!), pvpMode: pvpMode);
+
+        // PvE 模式且宿主没有留存复盘：不出现任何 PvP 页。
+        Assert.False(hub.BuildPvpHubPages(null!).Any);
+
+        // 离开 PvP 后宿主留存了上一场复盘：PvE 模式下只保留「PvP 复盘」入口，其余 PvP 页仍隐藏。
+        pvpMode.RememberPvpRecap("# Samurai PvP Recap (ACR)");
+        var after = hub.BuildPvpHubPages(null!);
+        Assert.True(after.Recap);
+        Assert.False(after.CommonSkills);
+        Assert.False(after.TargetSelector);
+        Assert.False(after.OnlineData);
+        Assert.True(after.Any);
+
+        // 留存的复盘进入导航后与 PvP 模式使用同一个页面键。
+        var descriptors = new StandalonePanelDescriptor[]
+        {
+            new("debug", "title.debug", DefaultOpen: true, DefaultPoppedOut: false),
+        };
+        var layout = OverlayLayoutReconcile.Apply(null, [], new(new(new("pkg"), new("rot"))), descriptors);
+        var entries = AcrHubWindow.BuildNavigationEntries(descriptors, [], layout, key => key, pvpPages: after);
+        Assert.Equal($"pvp:{AcrHubWindow.PvpRecapPageKey}", entries[2].Key);
+        Assert.Equal(AcrHubWindow.PvpRecapPageKey, entries[2].PvpPageKey);
     }
 
     [Fact]

@@ -954,6 +954,85 @@ public sealed class MitigationSchedulingTests
         Assert.Equal(armsLengthId, Assert.Single(service.Snapshot.Attempts).ActualId);
     }
 
+    [Fact]
+    public void BossModTankBusterMaskResolvesLocalPlayerByPartySlotAndFallsBackOnlyWhenPlayerOmitted()
+    {
+        // 1. 本地玩家（治疗）在 3 号位、队友坦克在 1 号位，BMR 仅标记 1 号位（mask = 1UL）：
+        //    不得把 bit 0 误认为本地玩家；开启队友保护时只对 1 号位队友释放死刑减伤，关闭队友保护时不触发。
+        var nonTankFrame = Frame(100, []) with
+        {
+            Player = default(PlayerSnapshot) with { ObjectId = 7, JobId = JobId.WhiteMage, Role = JobRole.Healer, IsDead = false },
+            Party = new[]
+            {
+                new PartyMemberSnapshot(1, 8, JobId.Warrior, 100, 100, 100, 0, 10_000, false) { Role = JobRole.Tank, IsTargetable = true },
+                new PartyMemberSnapshot(3, 7, JobId.WhiteMage, 100, 100, 100, 10_000, 10_000, false) { Role = JobRole.Healer, IsTargetable = true }
+            }
+        };
+
+        var selfOnlyScheduler = new CombatScheduler(new CombatRoutineSettings { AutoMitigation = true }, aoeActions: null, diagnosticsEnabled: false);
+        using var selfOnlyRotation = new MitigationRotation(tankBuster: true, includePartyTargets: false);
+        Assert.False(selfOnlyScheduler.ExecuteFrame(
+            nonTankFrame,
+            State(100, gcd: 0) with { TankBusterAtMs = 2_000, TankBusterPlayersMask = 1UL },
+            new Host(),
+            selfOnlyRotation,
+            true,
+            false).Succeeded);
+        Assert.Equal(0, selfOnlyRotation.TankBusterCalls);
+
+        var allyScheduler = new CombatScheduler(new CombatRoutineSettings { AutoMitigation = true }, aoeActions: null, diagnosticsEnabled: false);
+        using var allyRotation = new MitigationRotation(tankBuster: true, includePartyTargets: true);
+        Assert.True(allyScheduler.ExecuteFrame(
+            nonTankFrame,
+            State(100, gcd: 0) with { TankBusterAtMs = 2_000, TankBusterPlayersMask = 1UL },
+            new Host(),
+            allyRotation,
+            true,
+            false).Succeeded);
+        Assert.Equal(1, allyRotation.TankBusterCalls);
+        Assert.Equal(8ul, allyRotation.LastRequest.TargetObjectId);
+
+        // 2. 本地玩家在 2 号位且 mask 置位第 2 位（1UL << 1）：正确识别自身受击。
+        var slotTwoFrame = Frame(100, []) with
+        {
+            Player = default(PlayerSnapshot) with { ObjectId = 7, JobId = JobId.Paladin, Role = JobRole.Tank, IsDead = false },
+            Party = new[]
+            {
+                new PartyMemberSnapshot(1, 8, JobId.Warrior, 100, 100, 100, 0, 10_000, false) { Role = JobRole.Tank, IsTargetable = true },
+                new PartyMemberSnapshot(2, 7, JobId.Paladin, 100, 100, 100, 10_000, 10_000, false) { Role = JobRole.Tank, IsTargetable = true }
+            }
+        };
+        var slotTwoScheduler = new CombatScheduler(new CombatRoutineSettings { AutoMitigation = true }, aoeActions: null, diagnosticsEnabled: false);
+        using var slotTwoRotation = new MitigationRotation(tankBuster: true, includePartyTargets: false);
+        Assert.True(slotTwoScheduler.ExecuteFrame(
+            slotTwoFrame,
+            State(100, gcd: 0) with { TankBusterAtMs = 2_000, TankBusterPlayersMask = 1UL << 1 },
+            new Host(),
+            slotTwoRotation,
+            true,
+            false).Succeeded);
+        Assert.Equal(1, slotTwoRotation.TankBusterCalls);
+        Assert.Equal(7ul, slotTwoRotation.LastRequest.TargetObjectId);
+
+        // 3. Party 快照未包含本地玩家（单人/旧快照形态）时，才回退到 (mask & 1UL) != 0。
+        var omittedPlayerFrame = Frame(100, []) with
+        {
+            Player = default(PlayerSnapshot) with { ObjectId = 7, JobId = JobId.Warrior, Role = JobRole.Tank, IsDead = false },
+            Party = ReadOnlyMemory<PartyMemberSnapshot>.Empty
+        };
+        var fallbackScheduler = new CombatScheduler(new CombatRoutineSettings { AutoMitigation = true }, aoeActions: null, diagnosticsEnabled: false);
+        using var fallbackRotation = new MitigationRotation(tankBuster: true, includePartyTargets: false);
+        Assert.True(fallbackScheduler.ExecuteFrame(
+            omittedPlayerFrame,
+            State(100, gcd: 0) with { TankBusterAtMs = 2_000, TankBusterPlayersMask = 1UL },
+            new Host(),
+            fallbackRotation,
+            true,
+            false).Succeeded);
+        Assert.Equal(1, fallbackRotation.TankBusterCalls);
+        Assert.Equal(7ul, fallbackRotation.LastRequest.TargetObjectId);
+    }
+
     private static CombatScheduler Scheduler(bool enabled = true) =>
         new(new CombatRoutineSettings { AutoMitigation = enabled }, static () => new HashSet<uint> { 41, 42 }, diagnosticsEnabled: false);
 

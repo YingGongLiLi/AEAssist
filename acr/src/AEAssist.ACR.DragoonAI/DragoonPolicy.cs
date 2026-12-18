@@ -535,7 +535,7 @@ internal sealed class DragoonPolicy(ICombatTimeline? timelineSource = null)
         FrameQuery.OwnedStatusRemaining(frame, frame.Player.ObjectId, statusId) ?? 0;
 
     internal static bool HasStatus(ICombatFrame frame, uint statusId) =>
-        FrameQuery.Status(frame, frame.Player.ObjectId, statusId) is { RemainingMs: null or > 0 };
+        FrameQuery.HasPlayerStatus(in frame, statusId);
 
     internal static ResolverResult HostileGcd(in ActionCatalogEntry action, in EntitySnapshot target) =>
         IntentBuild.Gcd(action.Key, ActionTarget.ForObjectId(target.ObjectId));

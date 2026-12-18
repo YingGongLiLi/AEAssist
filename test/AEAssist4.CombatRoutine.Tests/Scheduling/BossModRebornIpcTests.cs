@@ -700,6 +700,139 @@ public sealed class BossModRebornIpcTests
         Assert.False(ipc.IsMovementActionSafe(in gazeFrame, 7515u, enemyTarget, enemyEntity, null));
     }
 
+    [Fact]
+    public void AllDeclaredIpcChannelsSubscribeWithExpectedSignatures()
+    {
+        var expectedChannels = new Dictionary<string, Type[]>(StringComparer.Ordinal)
+        {
+            ["BossMod.Movement.IsMoving"] = [typeof(bool)],
+            ["BossMod.Timeline.NextRaidwideIn"] = [typeof(float)],
+            ["BossMod.Hints.NextRaidwideDamageIn"] = [typeof(float)],
+            ["BossMod.Timeline.NextTankbusterIn"] = [typeof(float)],
+            ["BossMod.Hints.NextTankbusterDamageIn"] = [typeof(float)],
+            ["BossMod.Hints.MaxCastTime"] = [typeof(float)],
+            ["BossMod.Hints.ForceCancelCastMechanic"] = [typeof(bool)],
+            ["BossMod.Hints.ForceCancelCastMechanicAI"] = [typeof(bool)],
+            ["BossMod.Hints.SpecialModeType"] = [typeof(int)],
+            ["BossMod.Hints.SpecialModeIn"] = [typeof(float)],
+            ["BossMod.Timeline.NextKnockbackIn"] = [typeof(float)],
+            ["BossMod.Hints.NextKnockbackIn"] = [typeof(float)],
+            ["BossMod.Timeline.NextDowntimeIn"] = [typeof(float)],
+            ["BossMod.Timeline.NextDowntimeEndIn"] = [typeof(float)],
+            ["BossMod.Timeline.NextVulnerableIn"] = [typeof(float)],
+            ["BossMod.Timeline.NextVulnerableEndIn"] = [typeof(float)],
+            ["BossMod.Hints.ShouldCleansePlayers"] = [typeof(ulong)],
+            ["BossMod.Hints.ForbiddenDirectionsCount"] = [typeof(int)],
+            ["BossMod.Hints.IsPositionSafe"] = [typeof(Vector3), typeof(bool)],
+            ["BossMod.Hints.IsDashSafe"] = [typeof(Vector3), typeof(Vector3), typeof(bool)],
+            ["BossMod.Hints.IsFixedDashSafe"] = [typeof(float), typeof(bool), typeof(bool)],
+            ["BossMod.Hints.IsBackdashSafe"] = [typeof(Vector3), typeof(float), typeof(bool)],
+            ["BossMod.Hints.NextDamageIn"] = [typeof(float)],
+            ["BossMod.Hints.NextDamageType"] = [typeof(int)],
+            ["BossMod.Hints.PredictedDamagePlayers"] = [typeof(ulong)],
+            ["BossMod.Hints.NextTankbusterDamagePlayers"] = [typeof(ulong)],
+            ["BossMod.Hints.ForbiddenZonesNextActivation"] = [typeof(float)],
+            ["BossMod.Hints.ForbiddenDirectionsNextActivation"] = [typeof(float)],
+            ["BossMod.HasActiveModule"] = [typeof(bool)],
+            ["BossMod.ActiveModuleName"] = [typeof(string)],
+            ["BossMod.ActiveModuleType"] = [typeof(string)],
+        };
+
+        var plugin = DispatchProxyStub.Create<IExposedPlugin>((method, _) => method.Name switch
+        {
+            "get_InternalName" => "BossModReborn",
+            "get_IsLoaded" => true,
+            _ => DispatchProxyStub.Default(method.ReturnType)
+        });
+        var subscribed = new Dictionary<string, Type[]>(StringComparer.Ordinal);
+        var plugins = DispatchProxyStub.Create<IDalamudPluginInterface>((method, args) =>
+        {
+            switch (method.Name)
+            {
+                case "get_InstalledPlugins":
+                    return new[] { plugin };
+                case "GetIpcSubscriber":
+                    var channel = (string)args![0]!;
+                    var typeArgs = method.GetGenericArguments();
+                    subscribed[channel] = typeArgs;
+                    return CreateChannelSubscriberStub(channel, typeArgs);
+                default:
+                    return DispatchProxyStub.Default(method.ReturnType);
+            }
+        });
+
+        using var ipc = new BossModRebornIpc(plugins);
+        var enemyEntity = new EntitySnapshot(
+            55UL, 200u, CombatEntityCategory.Hostile, new Vector3(0f, 0f, 10f), 2f, 0f,
+            false, false, null, null, true, true, false, true, 100, 100, null, null, null);
+        var frame = DutyFrame() with
+        {
+            Header = new(2_000, 1, 1),
+            Player = default(PlayerSnapshot) with { PositionYalms = Vector3.Zero },
+            CurrentTarget = new(55UL),
+            Entities = new ReadOnlyMemory<EntitySnapshot>([enemyEntity])
+        };
+
+        var hints = ipc.Read(in frame);
+        Assert.True(hints.HasActiveModule);
+        var status = ipc.ReadStatusSnapshot(integrationEnabled: true, nowMs: 2_100);
+        Assert.True(status.HasActiveModule);
+
+        Assert.Equal(expectedChannels.Count, subscribed.Count);
+        foreach (var (channel, expectedArgs) in expectedChannels)
+        {
+            Assert.True(subscribed.TryGetValue(channel, out var actualArgs), $"Missing IPC subscription for {channel}");
+            Assert.Equal(expectedArgs, actualArgs);
+        }
+    }
+
+    private static object CreateChannelSubscriberStub(string channel, Type[] typeArgs)
+    {
+        object ReturnForInvoke() => channel switch
+        {
+            "BossMod.Hints.ForceCancelCastMechanic" => false,
+            "BossMod.Hints.IsPositionSafe" => false,
+            "BossMod.Hints.ForbiddenDirectionsCount" => 1,
+            "BossMod.Hints.ForbiddenDirectionsNextActivation" => 5.0f,
+            "BossMod.Timeline.NextTankbusterIn" => 1.0f,
+            "BossMod.Hints.NextTankbusterDamagePlayers" => 0UL,
+            "BossMod.Hints.NextDamageType" => 1,
+            "BossMod.Hints.NextDamageIn" => 1.0f,
+            "BossMod.HasActiveModule" => true,
+            "BossMod.ActiveModuleName" => "TestModule",
+            "BossMod.ActiveModuleType" => "BossMod.TestModule",
+            _ => DispatchProxyStub.Default(typeArgs[^1])!
+        };
+
+        Func<object> getValue = ReturnForInvoke;
+
+        return typeArgs.Length switch
+        {
+            1 => typeof(BossModRebornIpcTests)
+                .GetMethod(nameof(CreateStub1), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+                .MakeGenericMethod(typeArgs)
+                .Invoke(null, [getValue])!,
+            2 => typeof(BossModRebornIpcTests)
+                .GetMethod(nameof(CreateStub2), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+                .MakeGenericMethod(typeArgs)
+                .Invoke(null, [getValue])!,
+            3 => typeof(BossModRebornIpcTests)
+                .GetMethod(nameof(CreateStub3), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+                .MakeGenericMethod(typeArgs)
+                .Invoke(null, [getValue])!,
+            _ => throw new InvalidOperationException($"Unexpected GetIpcSubscriber arity {typeArgs.Length} for {channel}")
+        };
+    }
+
+    private static ICallGateSubscriber<T> CreateStub1<T>(Func<object> getValue) =>
+        Gate(() => (T)getValue());
+
+    private static ICallGateSubscriber<TArg, T> CreateStub2<TArg, T>(Func<object> getValue) =>
+        Gate<TArg, T>(_ => (T)getValue());
+
+    private static ICallGateSubscriber<TArg1, TArg2, T> CreateStub3<TArg1, TArg2, T>(Func<object> getValue) =>
+        Gate<TArg1, TArg2, T>((_, _) => (T)getValue());
+
     private static void AssertScalarHints(BossModFrameHints actual, long? raidwideAtMs, bool holdCasts, long? tankBusterAtMs,
         long? maxCastTimeMs, bool forceCancelCast, bool suppressActions, long? knockbackAtMs)
     {

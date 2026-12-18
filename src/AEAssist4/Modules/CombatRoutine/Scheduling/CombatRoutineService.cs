@@ -547,9 +547,9 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
             : default;
         _noCastingStatusId = noCasting.SuppressingStatusId;
         var effectiveMaxCastTimeMs = MinNullable(bossMod.MaxCastTimeMs, noCasting.MaxCastTimeMs);
-        var effectiveWorldHints = bossMod.WorldHints.IsAvailable && noCasting.MaxCastTimeMs.HasValue
-            && effectiveMaxCastTimeMs != bossMod.WorldHints.MaxCastTimeMs
-            ? bossMod.WorldHints with { MaxCastTimeMs = effectiveMaxCastTimeMs }
+        var effectiveWorldHints = noCasting.MaxCastTimeMs.HasValue
+            && (!bossMod.WorldHints.IsAvailable || effectiveMaxCastTimeMs != bossMod.WorldHints.MaxCastTimeMs)
+            ? bossMod.WorldHints with { IsAvailable = true, MaxCastTimeMs = effectiveMaxCastTimeMs }
             : bossMod.WorldHints;
         if (frame.WorldHints != effectiveWorldHints)
             frame = frame with { WorldHints = effectiveWorldHints };

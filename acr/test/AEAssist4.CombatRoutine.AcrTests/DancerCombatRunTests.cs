@@ -1480,6 +1480,53 @@ public sealed class DancerCombatRunTests
     }
 
     [Fact]
+    public void PermanentZeroRemainingClosedPositionWithSentinelSourceSuppressesRecastWhileForeignSourceDoesNot()
+    {
+        var frozen = LoadFrozenDancerRotation();
+        var pullHandler = frozen.ResolverHandlers[frozen.Resolvers.Single(static r => r.Lane == ResolverLane.Pull).Key];
+        var ogcdHandler = frozen.ResolverHandlers[frozen.Resolvers.Single(static r => r.Lane == ResolverLane.Ogcd).Key];
+
+        var world = World(100, Ally(FirstAlly, 2, JobId.Dragoon, JobRole.MeleeDps));
+        world.SetEncounter(world.Encounter with { InCombat = false, CombatElapsedMs = null, CountdownRemainingMs = null, DutyState = DutyState.InProgress });
+        world.SetStatuses([new StatusSnapshot(world.Player.ObjectId, ClosedPositionStatus, 0xE0000000UL, 0, 1)]);
+
+        var publisher = new CombatFramePublisher(world, new TargetMemory());
+        publisher.ConfigureActions([.. frozen.ActionCatalog.Entries.Select(static e => new ActionSamplerEntry(
+            e.Key, e.CanonicalId, (byte)e.Kind, (byte)e.TargetCompatibility, e.RequiresReplacementResolution))]);
+
+        ResolverResult pullSentinel = ResolverResult.NoDecision;
+        ResolverResult ogcdSentinel = ResolverResult.NoDecision;
+        Assert.True(publisher.TryPublish(frame =>
+        {
+            var idleFrame = frame with { ExecutionWindow = OpenDancerWindow() with { CanSubmitOgcd = false } };
+            pullSentinel = pullHandler(idleFrame, new ResolverContext(1, default));
+
+            var combatFrame = frame with
+            {
+                Encounter = frame.Encounter with { InCombat = true, CombatElapsedMs = 1_000 },
+                ExecutionWindow = OpenDancerWindow() with { CanSubmitGcd = false },
+            };
+            ogcdSentinel = ogcdHandler(combatFrame, new ResolverContext(1, default));
+        }));
+
+        Assert.Equal(ResolverOutcome.NoDecision, pullSentinel.Outcome);
+        Assert.NotEqual("closed-position", ogcdSentinel.Intent.ActionKey.Value);
+
+        // 他人施加的同 ID 状态不得遮蔽自身闭式舞姿选伴需求。
+        world.Advance(100);
+        world.SetStatuses([new StatusSnapshot(world.Player.ObjectId, ClosedPositionStatus, FirstAlly + 99, 0, 1)]);
+        ResolverResult pullForeign = ResolverResult.NoDecision;
+        Assert.True(publisher.TryPublish(frame =>
+        {
+            var idleFrame = frame with { ExecutionWindow = OpenDancerWindow() with { CanSubmitOgcd = false } };
+            pullForeign = pullHandler(idleFrame, new ResolverContext(1, default));
+        }));
+
+        Assert.Equal(ResolverOutcome.Execute, pullForeign.Outcome);
+        Assert.Equal("closed-position", pullForeign.Intent.ActionKey.Value);
+    }
+
+    [Fact]
     public void SkipsImprovisationWhileMovingAndHoldsDanceFinishOutOfRangeUntilExpiring()
     {
         var frozen = LoadFrozenDancerRotation();

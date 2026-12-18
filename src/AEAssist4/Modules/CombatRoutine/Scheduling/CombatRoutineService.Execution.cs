@@ -533,8 +533,8 @@ public sealed partial class CombatRoutineService
             if (rangeCheck == Framework.MemApi.ActionRangeCheck.Ok
                 && _configuration.CombatRoutine.BossModIntegrationEnabled
                 && _execution.LastHostState.SuppressTargetFacingActions
-                && target.Kind == ResolvedActionTargetKind.ObjectId
-                && target.ObjectId != frame.Player.ObjectId)
+                && (target.Kind == ResolvedActionTargetKind.Location
+                    || (target.Kind == ResolvedActionTargetKind.ObjectId && target.ObjectId != frame.Player.ObjectId)))
             {
                 if (CombatLog.IsActive)
                 {

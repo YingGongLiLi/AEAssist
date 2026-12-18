@@ -241,19 +241,21 @@ internal sealed class IncomingDamageMitigation(Func<IReadOnlySet<uint>?>? aoeAct
             var matchedAnyRecipient = false;
             var casterId = !ambiguous && matchingCast is { } mc ? mc.ObjectId : 0UL;
             var actionId = !ambiguous && matchingCast is { CastActionId: { } ma } ? ma : 0u;
-            var playerMatchesMask = (tankBusterPlayersMask & 1UL) != 0;
-            if (!playerMatchesMask)
+            var playerMatchesMask = false;
+            if (frame.Player.ObjectId != 0)
             {
+                var foundPlayerInParty = false;
                 foreach (ref readonly var member in frame.Party.Span)
                 {
-                    if (member.ObjectId == frame.Player.ObjectId
-                        && member.Slot is >= 1 and <= 64
-                        && (tankBusterPlayersMask & (1UL << (member.Slot - 1))) != 0)
-                    {
-                        playerMatchesMask = true;
-                        break;
-                    }
+                    if (member.ObjectId != frame.Player.ObjectId)
+                        continue;
+                    foundPlayerInParty = true;
+                    if (member.Slot is >= 1 and <= 64)
+                        playerMatchesMask = ((tankBusterPlayersMask >> (member.Slot - 1)) & 1UL) != 0;
+                    break;
                 }
+                if (!foundPlayerInParty)
+                    playerMatchesMask = (tankBusterPlayersMask & 1UL) != 0;
             }
             if (playerMatchesMask)
             {

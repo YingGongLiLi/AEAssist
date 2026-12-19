@@ -1,0 +1,6 @@
+feat(pvp): 按模式切换界面主题色并精简 PvP 开关面板
+
+- 主题色：PvP 区域绯红、PvE 区域雾蓝。RotationOverlayRenderer 在会话/模式切换且布局恢复完成后写入当前会话 AccentColor（同一模式仍可手动微调），无会话时也按区域设置全局强调色；新增 IRotationUiSession.OverlayRecovered 防止抢先落盘冲掉布局存档
+- 浮层窗格：契约新增 FrameworkCombatToggleKeys 与 RotationUi.ExcludedFrameworkToggleKeys；RotationUiSchema.BuildOverlayPanes 跳过排除项；AcrStandardUiBuilder 新增 ExcludeFrameworkToggles
+- SamuraiPvpAI：PvP 开关面板排除减伤/爆发/AoE 框架开关；地天蓄势停手改为默认策略并移除开关；短标签「自动斩铁剑」改为「斩铁剑」、「圣灵药」改为「军用圣灵药」；新增 1.0.17 更新日志
+- 测试：新增 ModeThemeAccentTests 与 OverlayPaneContractTests 排除断言，更新 SamuraiPvpPolicyTests；宿主 2063/2063 通过，ACR 相关 220/220 通过

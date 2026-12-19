@@ -1,0 +1,8 @@
+fix(pvp): 上一场 PvP 复盘落盘，重载后在 PvE 仍可复制
+
+- PvpModeService 将离开 PvP 前采集的复盘写入配置目录 PvpRecap/last-pvp-recap.md，启动时回读；空复盘不覆盖上一次有效留存。
+- PvP ACR 在 PvE 模式下仍不在 ACR 列表显示，复盘入口由当前 PvE ACR 的总览承载（宿主留存的文本），不依赖 PvP ACR 被选中。
+- 新增单测覆盖留存复盘跨重启保留；同步 AGENTS.md 说明。
+
+Release-Note: 上一场 PvP 的复盘会保存到本地，切回 PvE 或重载插件后仍可在 ACR 总览的「PvP 复盘」页复制给 AI。
+Release-Note-en: The last PvP recap is now stored on disk, so it stays copyable from the ACR overview's PvP Recap page after returning to PvE or reloading the plugin.

@@ -1,0 +1,10 @@
+﻿{
+    "time":  "2026-12-18T20:36:16.4835631+08:00",
+    "status":  "reloaded",
+    "message":  "plugin AEAssist4.Loader reloaded",
+    "plugin":  "AEAssist4.Loader",
+    "gamePid":  27336,
+    "bridgePort":  47833,
+    "durationMs":  6160,
+    "log":  "C:\\FFXIVDev\\AEAssist\\.workbuddy\\tmp\\pvp-sync\\reload.log"
+}

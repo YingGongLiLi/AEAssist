@@ -1,0 +1,10 @@
+build(pvp): 合并构建成功后自动重载 AE 插件
+
+- pvp-sync.ps1 在合并/重建成功后脱离进程树启动 pvp-reload.ps1，经
+  OTFFXIVTools MCPBridge 自动 stop/start AEAssist4.Loader，结果记入
+  last-result.json 的 autoReload 字段
+- pvp-reload.ps1 动态发现 bridge 实例（不写死 instanceId），按 -GamePid
+  匹配当前游戏进程，stop/start 后轮询 IsLoaded，失败与未开游戏均安静记录
+- RuntimeUpdateService：启动期同步传 -NoReload（Core 尚未加载），每小时
+  循环允许自动重载；两条路径都传 -GamePid Environment.ProcessId
+- Loader AGENTS.md 同步说明本地 PvP 自动合并/重载行为

@@ -1,0 +1,11 @@
+fix(pvp): 明镜连招被围可停稳读条、死亡帧止噪、自动合并后台静默
+
+- 复盘 17:19-17:38（19 分钟，160 条环形缓冲覆盖最后 ~7 分钟）：
+  - 天道雪月花 41454 整场 0 次。诊断 17:37:06 停稳、6.5m、finisher usable，却因 Surrounded(>=3 敌) 一刀切被拦；战场 137/160 都在移动，停稳窗口本就极短。
+  - 死亡帧 suppressed 计数飙升：宿主 executionGate 拦下真实提交，但 ACR 仍逐帧提交连击/冲刺，被 ActionUnavailable/TimedOut 拒绝。
+  - 斩铁剑已从上一场 1 次提升到 6 次；诊断显示剩余未斩机会 window ogcd=True（插槽充足），真正原因是 reach=False（障碍挡住）与 AllyChaseBlocked（队友收头省槽），属合理设计，未强改。
+- 修复：
+  1. Kaeshi：被围时只要玩家已停稳且 HP>55% 就允许天道读条（连招窗口有限，被围一刀切禁读等于整场放弃）；HP<=55% 仍让位保命链。奥义斩浪是纯输出，保留被围禁读。
+  2. CanRunPvpRotation 与 Pull 增加帧快照 IsDead==true 短路，Gcd/Ogcd/选敌/Pull 全线死亡帧不再产出决策。
+  3. pvp-sync.ps1 加 -Quiet：不写控制台（文件日志与冲突备份照常）；loader 调用时带该参数，成功时更新日志只记一行 ok，不再刷 tail，失败/冲突/超时仍完整记录。
+- 测试：GcdSkipsReadableCastsWhenSurroundedToKeepMovementFree 改为 GcdSkipsOgiCastWhenSurroundedButAllowsHealthyTendoCombo；新增 DeadFrameProducesNoPvpDecision。SamuraiPvpPolicyTests 117/117 通过。

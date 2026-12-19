@@ -1,0 +1,2 @@
+' Start AEAssist PvP auto-merge watcher (hidden background PowerShell loop).
+CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""C:\FFXIVDev\AEAssist\.workbuddy\scripts\pvp-watch.ps1""", 0, False

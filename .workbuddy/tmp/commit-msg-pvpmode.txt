@@ -1,0 +1,11 @@
+feat(pvp): 进入 PvP 区域自动切换 PvP 模式与对应 PvP ACR
+
+- RotationManager 以 IMemApiDuty.IsPvP() 判定当前模式（测试无该服务时回退
+  IsPvpArea）：仅 Kind=PvP 的 rotation 可在 PvP 激活，其余 Kind 只在 PvE
+  激活；进入 PvP 自动选支持当前职业的 PvP rotation（无则清空等待），
+  离开后恢复 PvE 选择；两种模式各用独立持久化选择槽 SelectedPvpRotationKey
+- RotationPanel 选择器按当前模式过滤；跨模式手动选择被拒绝
+- CombatRoutineService 新增 IsPvpRotationActive：已激活 PvP ACR 时旧的
+  「禁用 PVP」不再强制停手、不隐藏浮层，进出 PvP 不改写 PvE 运行状态；
+  没有 PvP ACR 时仍按 DisableInPvp 回退停手
+- 新增 PvpModeRotationSelectionTests 与 PvP 激活不触发停手的回归测试

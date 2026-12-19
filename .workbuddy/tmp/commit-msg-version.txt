@@ -1,0 +1,5 @@
+build(pvp): 本地版本号跟随远端并追加 -pvp 后缀
+
+本地构建不再按 AEAssistReleaseBump 自增 version.json 版本：未传 AEAssistReleaseVersion 时直接采用远端 version.json 的数字版本，
+Core 展示版本为 <版本>-pvp（如 v1.0.8-pvp），更新日志与版本比较仍取纯数字部分。
+显式传入 AEAssistReleaseVersion 的发布构建保持纯 x.y.z；Loader 的本地 LoaderReleaseVersion 同样取远端数字版本。

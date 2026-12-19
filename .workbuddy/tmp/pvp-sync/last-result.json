@@ -1,0 +1,15 @@
+﻿{
+    "time":  "2026-12-19T09:37:42.7572486+08:00",
+    "status":  "build-failed",
+    "message":  "rebuild of 577a1554 failed (build-failed); old runtime DLLs restored",
+    "branch":  "pvp",
+    "before":  "577a155497e9008cb7af8aeb3ee5c81964d7ea64",
+    "after":  "577a155497e9008cb7af8aeb3ee5c81964d7ea64",
+    "conflicts":  [
+
+                  ],
+    "resolution":  "none",
+    "conflictBackup":  "",
+    "autoReload":  false,
+    "log":  "C:\\FFXIVDev\\AEAssist\\.workbuddy\\tmp\\pvp-sync\\sync-20261219-093737.log"
+}

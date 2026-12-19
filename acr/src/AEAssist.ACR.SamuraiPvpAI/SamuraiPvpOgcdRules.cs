@@ -92,8 +92,6 @@ internal static class SamuraiPvpOgcdRules
         // 斩铁剑优先级大于一切：只要满足斩杀/人数/崩破/地天规避等条件就立即释放，
         // 不被净化、回复、防御或任何其它职能技能抢先。
         new(RuleLeapingLb, EvaluateLeapingLb),
-        // 冲进敌阵的入场窗口：地天先落地挂崩破/减伤，再走自保链。
-        new(RuleChiten, EvaluateChitenOpening),
         // 斩后自保链排在净化之前：斩铁剑落地在敌阵里时先保命，再考虑其它能力技。
         // 先回复再评估防御：自愈是瞬发短复唱，防御是 4 秒 99% 减伤且期间暂停所有动作；
         // 若防御排在前面，只要周围 ≥2 人且血量 ≤60% 就永远先开防御，自愈一次都轮不到。
@@ -109,8 +107,28 @@ internal static class SamuraiPvpOgcdRules
         new(RuleSwift, EvaluateSwift),
     ];
 
-    internal static ResolverResult Evaluate(in SamuraiPvpOgcdContext ctx, out string? matchedRuleId) =>
-        PriorityChain.Evaluate(ctx.ChitenHold ? HoldRules : Rules, in ctx, out matchedRuleId);
+    internal static ResolverResult Evaluate(in SamuraiPvpOgcdContext ctx, out string? matchedRuleId)
+    {
+        // 冲进敌阵的入场窗口：地天优先于自保链落地挂崩破/减伤。该规则与常规地天共用 RuleChiten 标识，
+        // 不能在同一优先级规则表内重复登记，故在链首前置评估；未命中时按常规顺序走 Rules/HoldRules。
+        if (!ctx.ChitenHold)
+        {
+            // 斩铁剑仍严格先于入场地天：链首命中即停，与原表顺序一致。
+            var leaping = EvaluateLeapingLb(in ctx);
+            if (leaping.Outcome != ResolverOutcome.NoDecision)
+            {
+                matchedRuleId = RuleLeapingLb;
+                return leaping;
+            }
+            var opening = EvaluateChitenOpening(in ctx);
+            if (opening.Outcome != ResolverOutcome.NoDecision)
+            {
+                matchedRuleId = RuleChiten;
+                return opening;
+            }
+        }
+        return PriorityChain.Evaluate(ctx.ChitenHold ? HoldRules : Rules, in ctx, out matchedRuleId);
+    }
 
     /// <summary>
     /// 自保链当前是否有技能要出手（供 GCD 通道让路与撤销地天蓄势窗口判定；与 oGCD 通道共用同一组自保规则）。

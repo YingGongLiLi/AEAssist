@@ -594,7 +594,9 @@ public sealed partial class CombatRoutineService : ICombatRoutineService, IComba
             KnockbackAtMs = bossMod.KnockbackAtMs,
             ManualActionsEnabled = CanCaptureManualActions,
             IsPvp = frame.Encounter.IsPvp == true,
-            CleansePartyMask = bossMod.ShouldCleanseMask
+            CleansePartyMask = bossMod.ShouldCleanseMask,
+            TankBusterPlayersMask = bossMod.TankBusterPlayersMask,
+            SuppressTargetFacingActions = bossMod.SuppressTargetFacingActions
         };
         if (!isDead && !betweenAreas && !occupied && !playerUntargetable && !actionsSuppressed && _targetSelector is { } selector)
             ApplyTargetSelection(selector, ref frame, state);

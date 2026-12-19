@@ -480,7 +480,8 @@ public sealed class CombatScheduler
             prePullOpenMs)
         {
             PullWindowOpen = pullWindowOpen,
-            IsPvp = state.IsPvp
+            IsPvp = state.IsPvp,
+            ServerAckPending = serverAckPending
         };
     }
 

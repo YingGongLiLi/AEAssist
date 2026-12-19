@@ -5,6 +5,26 @@
   const LABEL_W = 174;
   const LANE_PAD_R = 28;
 
+  // 与 TimelineEncounterEvent.MinPrePullOffsetMs 对齐；负值表示开怪前的倒计时阶段。
+  S.PRE_PULL_LIMIT_MS = -60000;
+
+  // 左侧预拉区宽度按当前文档里最早的负偏移自动扩展，至少 15 秒，最多 60 秒。
+  S.getPrePullViewStartMs = function () {
+    let minMs = 0;
+    const note = v => { const n = Number(v || 0); if (n < minMs) minMs = n; };
+    const sched = S.getSchedule() || {};
+    for (const ev of (sched.events || [])) note(ev.offsetMs);
+    for (const ph of S.getPhases()) for (const ev of (ph.events || [])) note(ev.offsetMs);
+    const proj = S.getProjection();
+    if (proj) {
+      for (const w of (proj.mechanicWatches || [])) note(w.triggerOffsetMs);
+      for (const w of (proj.reactiveWatches || [])) note(w.offsetMs);
+    }
+    const needed = Math.max(S.PRE_PULL_LIMIT_MS, minMs - 3000);
+    // 负数向下取整，保证左侧留白覆盖最早的负偏移（如 -16000 -> -20000）。
+    return Math.min(-15000, Math.floor(needed / 5000) * 5000);
+  };
+
   S.getSchedule = () => (S.state.encounterDoc && S.state.encounterDoc.schedule) || (S.state.jobDoc && S.state.jobDoc.schedule) || null;
   S.getPhases = () => { const sc = S.getSchedule(); return (sc && sc.phaseGraph && Array.isArray(sc.phaseGraph.phases)) ? sc.phaseGraph.phases : []; };
   S.getPhaseById = phaseId => S.getPhases().find(p => p && p.id === phaseId) || null;
@@ -250,7 +270,7 @@
   S.computeActiveViewLayout = function () {
     const sched = S.getSchedule() || {}, lengthMs = Number(sched.lengthMs || 180000), phases = S.getPhases();
     if (phases.length === 0) {
-      return { isPathPreview: false, phasesToRender: [{ id: 'global', phase: null, startMs: 0, durationMs: lengthMs }], phaseStartById: { global: 0 }, allowedPhaseSet: null, viewLengthMs: Math.max(30000, lengthMs) };
+      return { isPathPreview: false, phasesToRender: [{ id: 'global', phase: null, startMs: 0, durationMs: lengthMs }], phaseStartById: { global: 0 }, allowedPhaseSet: null, viewStartMs: S.getPrePullViewStartMs(), viewLengthMs: Math.max(30000, lengthMs) };
     }
     if (S.state.viewMode === 'path' && S.state.selectedPathIndex >= 0 && S.state.enumeratedPaths[S.state.selectedPathIndex]) {
       const chosen = S.state.enumeratedPaths[S.state.selectedPathIndex], phaseStartById = {}, allowedPhaseSet = new Set(), phasesToRender = [];
@@ -261,10 +281,10 @@
         phasesToRender.push({ id: pid, phase: ph, startMs: cursor, durationMs: dur });
         cursor += dur;
       }
-      return { isPathPreview: true, phasesToRender, phaseStartById, allowedPhaseSet, viewLengthMs: Math.max(30000, cursor + 6000) };
+      return { isPathPreview: true, phasesToRender, phaseStartById, allowedPhaseSet, viewStartMs: S.getPrePullViewStartMs(), viewLengthMs: Math.max(30000, cursor + 6000) };
     }
     const ph = S.getPhaseById(S.state.activePhaseId) || phases[0], dur = S.state.nominalDurations[ph.id] || S.estimatePhaseDuration(ph);
-    return { isPathPreview: false, phasesToRender: [{ id: ph.id, phase: ph, startMs: 0, durationMs: dur }], phaseStartById: { [ph.id]: 0 }, allowedPhaseSet: new Set([ph.id]), viewLengthMs: Math.max(30000, dur + 6000) };
+    return { isPathPreview: false, phasesToRender: [{ id: ph.id, phase: ph, startMs: 0, durationMs: dur }], phaseStartById: { [ph.id]: 0 }, allowedPhaseSet: new Set([ph.id]), viewStartMs: S.getPrePullViewStartMs(), viewLengthMs: Math.max(30000, dur + 6000) };
   };
 
   S.buildEventLookup = function () {
@@ -477,7 +497,7 @@
   S.fitZoomToViewport = function (autoClamp = false) {
     const viewLayout = S.computeActiveViewLayout();
     const availW = Math.max(360, S.$('ganttWrap').clientWidth - LABEL_W - LANE_PAD_R);
-    const raw = availW / (viewLayout.viewLengthMs / 1000);
+    const raw = availW / ((viewLayout.viewLengthMs - viewLayout.viewStartMs) / 1000);
     const minZ = autoClamp ? 5 : 4, maxZ = autoClamp ? 16 : 36;
     const fitted = Math.max(minZ, Math.min(maxZ, Math.floor(raw * 2) / 2));
     S.$('zoomSlider').value = String(fitted);
@@ -488,20 +508,30 @@
     const { $, t, enumLabel, escapeHtml, fmtMs, fmtRulerTick, fmtSec } = S;
     S.computeGraphMetadata();
     const viewLayout = S.computeActiveViewLayout();
-    const { isPathPreview, phasesToRender, phaseStartById, allowedPhaseSet, viewLengthMs } = viewLayout;
+    const { isPathPreview, phasesToRender, phaseStartById, allowedPhaseSet, viewStartMs, viewLengthMs } = viewLayout;
 
     const pxPerSec = Number($('zoomSlider').value);
     $('zoomLabel').textContent = `${pxPerSec} px/s`;
 
     const minLaneW = Math.max(420, $('ganttWrap').clientWidth - LABEL_W);
-    const contentLaneW = Math.ceil((viewLengthMs / 1000) * pxPerSec) + LANE_PAD_R;
+    const contentLaneW = Math.ceil(((viewLengthMs - viewStartMs) / 1000) * pxPerSec) + LANE_PAD_R;
     const laneWidth = Math.max(minLaneW, contentLaneW);
     const gantt = $('ganttInner');
     gantt.style.width = `${laneWidth + LABEL_W}px`;
     gantt.innerHTML = '';
 
-    const xOf = ms => Math.max(0, Math.round((ms / 1000) * pxPerSec));
+    // t=0（进战）不再固定在最左端：左侧留出倒计时区，负值事件能画在它前面。
+    const xOf = ms => Math.round(((ms - viewStartMs) / 1000) * pxPerSec);
     const stepMs = pxPerSec >= 18 ? 5000 : pxPerSec >= 9 ? 10000 : 30000;
+    const firstTickMs = Math.ceil(viewStartMs / stepMs) * stepMs;
+    const addPrePullDecor = lane => {
+      const band = document.createElement('div'); band.className = 'prepull-band';
+      band.style.left = '0px'; band.style.width = `${xOf(0)}px`;
+      const tag = document.createElement('span'); tag.textContent = t('track.prePull'); band.appendChild(tag);
+      lane.appendChild(band);
+      const zero = document.createElement('div'); zero.className = 'combat-start'; zero.style.left = `${xOf(0)}px`;
+      lane.appendChild(zero);
+    };
 
     const hoverGuide = document.createElement('div'); hoverGuide.className = 'hover-guide';
     const hoverTimeTag = document.createElement('div'); hoverTimeTag.className = 'hover-time-tag';
@@ -511,7 +541,8 @@
     const rulerTitle = isPathPreview ? t('track.rulerPath') : `${t('track.rulerPhase')}${phasesToRender[0].id}`;
     ruler.innerHTML = `<div class="track-label"><div class="track-label-main"><span class="track-label-title">${escapeHtml(rulerTitle)}</span></div></div><div class="track-lane"></div>`;
     const rLane = ruler.querySelector('.track-lane');
-    for (let tMs = 0; tMs <= viewLengthMs; tMs += stepMs) {
+    addPrePullDecor(rLane);
+    for (let tMs = firstTickMs; tMs <= viewLengthMs; tMs += stepMs) {
       const tick = document.createElement('div'); tick.className = 'tick'; tick.style.left = `${xOf(tMs)}px`; tick.textContent = fmtRulerTick(tMs); rLane.appendChild(tick);
     }
     rLane.appendChild(hoverTimeTag);
@@ -557,7 +588,8 @@
       </div><div class="track-lane"></div>`;
       if (addKind) row.querySelector('.track-add-btn').onclick = () => S.addNodeByKind(addKind);
       const lane = row.querySelector('.track-lane');
-      for (let tMs = stepMs; tMs <= viewLengthMs; tMs += stepMs) {
+      addPrePullDecor(lane);
+      for (let tMs = firstTickMs; tMs <= viewLengthMs; tMs += stepMs) {
         const gl = document.createElement('div'); gl.className = 'grid-line'; gl.style.left = `${xOf(tMs)}px`; lane.appendChild(gl);
       }
       if (isPathPreview) {
@@ -569,9 +601,11 @@
         lane.addEventListener('dblclick', ev => {
           if (ev.target !== lane) return;
           const rect = lane.getBoundingClientRect();
-          const plotMs = Math.max(0, Math.round((((ev.clientX - rect.left) / pxPerSec) * 1000) / 100) * 100);
+          const rawMs = ((ev.clientX - rect.left) / pxPerSec) * 1000 + viewStartMs;
+          const plotMs = Math.max(viewStartMs, Math.min(viewLengthMs, Math.round(rawMs / 100) * 100));
           const seg = resolvePhaseForPlotMs(plotMs);
-          S.addNodeByKind(addKind, Math.max(0, plotMs - seg.startMs), seg.id);
+          const localMs = plotMs - seg.startMs;
+          S.addNodeByKind(addKind, addKind === 'event' ? Math.max(S.PRE_PULL_LIMIT_MS, localMs) : Math.max(0, localMs), seg.id);
         });
       }
       gantt.appendChild(row);
@@ -581,7 +615,7 @@
     gantt.onmousemove = ev => {
       const rect = rLane.getBoundingClientRect(), x = ev.clientX - rect.left;
       if (x < 0 || x > laneWidth) { hoverGuide.style.display = 'none'; hoverTimeTag.style.display = 'none'; return; }
-      const ms = Math.max(0, Math.round(((x / pxPerSec) * 1000) / 100) * 100);
+      const ms = Math.round((((x / pxPerSec) * 1000) + viewStartMs) / 100) * 100;
       hoverGuide.style.left = `${LABEL_W + x}px`; hoverGuide.style.display = 'block';
       hoverTimeTag.style.left = `${Math.max(20, x)}px`; hoverTimeTag.textContent = fmtMs(ms); hoverTimeTag.style.display = 'block';
     };
@@ -659,7 +693,7 @@
       bar.innerHTML = `<div class="cast-fill" style="width:${Math.min(item.visualWidth, item.castW)}px;"></div><span class="bar-lbl">${escapeHtml(item.label)}</span>`;
       bar.title = `${ev.name || ev.id} [${enumLabel('eventKind', ev.kind || 'Mechanic')}] @ ${fmtMs(item.plotMs)}`;
       attachDragAndSelect(bar, () => ({ lane: 'event', phaseId: item.phaseId, eventId: ev.id, key }), () => item.plotMs, newPlotMs => {
-        const oldOff = Number(ev.offsetMs || 0); ev.offsetMs = Math.max(0, newPlotMs - item.phaseStart);
+        const oldOff = Number(ev.offsetMs || 0); ev.offsetMs = Math.max(S.PRE_PULL_LIMIT_MS, Math.round(newPlotMs - item.phaseStart));
         if (item.phase) S.sortPhaseEventsAndSyncMitigations(item.phase, ev, oldOff);
         else if (Array.isArray(sched.events)) sched.events.sort((a, b) => Number(a.offsetMs || 0) - Number(b.offsetMs || 0));
         S.markEncounterDirty();
@@ -730,7 +764,7 @@
       if (w.triggerOffsetMs !== null && w.triggerOffsetMs !== undefined) plotMs = phaseStartInView + Number(w.triggerOffsetMs);
       else if (isPathPreview && w.nominalPlotMs !== null && w.nominalPlotMs !== undefined) plotMs = Number(w.nominalPlotMs);
       else plotMs = phaseStartInView + Number(w.eventOffsetMs || 0);
-      plotMs = Math.max(0, plotMs);
+      plotMs = Math.max(viewStartMs, plotMs);
       const rawName = w.displayName || w.directCommand || w.mutationKey || w.hotkeyKey || w.handlerMethodName || w.actionKind || 'watch';
       const dispName = w.directCommand ? (S.getSkillDisplayName(w.directCommand, 'command', profile) || rawName) : rawName;
       const condBadge = w.isConditional ? `⚡ ${w.handlerMethodName || 'C#'}` : '';
@@ -763,7 +797,7 @@
       const pid = w.phaseId || 'global';
       if (allowedPhaseSet && pid !== '*' && pid !== 'global' && !allowedPhaseSet.has(pid)) return;
       const phaseStartInView = phaseStartById[pid] ?? 0;
-      const plotMs = Math.max(0, phaseStartInView + Number(w.offsetMs || 0));
+      const plotMs = Math.max(viewStartMs, phaseStartInView + Number(w.offsetMs || 0));
       const targetName = w.directCommand ? (S.getSkillDisplayName(w.directCommand, 'command', profile) || w.directCommand) : (w.triggerSummary || w.actionKind || 'watch');
       const label = `${w.kind}: ${targetName}`;
       const condBadge = w.isConditional ? `⚡ ${w.handlerMethodName || 'C#'}` : '';
@@ -820,7 +854,8 @@
       const onMove = mv => {
         const dx = mv.clientX - startX;
         if (!dragged && Math.abs(dx) < 4) return;
-        const nextMs = Math.max(0, Math.round((origMs + (dx / pxPerSec) * 1000) / 100) * 100);
+        // 下界放到预拉区；窗口/转移的回调仍各自钳制到 0。
+        const nextMs = Math.max(S.PRE_PULL_LIMIT_MS, Math.round((origMs + (dx / pxPerSec) * 1000) / 100) * 100);
         if (nextMs === lastAppliedMs) return;
         if (!pushed) { S.pushUndo(); pushed = true; }
         dragged = true; lastAppliedMs = nextMs;
@@ -886,7 +921,8 @@
 
   S.scrollGanttToMs = function (ms) {
     const pxPerSec = Number(S.$('zoomSlider').value);
-    S.$('ganttWrap').scrollTo({ left: Math.max(0, Math.round((ms / 1000) * pxPerSec) - 180), behavior: 'smooth' });
+    const viewStartMs = S.computeActiveViewLayout().viewStartMs;
+    S.$('ganttWrap').scrollTo({ left: Math.max(0, Math.round(((ms - viewStartMs) / 1000) * pxPerSec) - 180), behavior: 'smooth' });
   };
 
   S.renderTimelineTable = function () {

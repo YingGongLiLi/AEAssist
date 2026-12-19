@@ -79,6 +79,8 @@ public sealed class TimelineInterpreter(
     private bool _running;
     private bool _combatStarted;
     private long _combatStartMs;
+    // 倒计时剩余量（用于把负值阶段时间映射为"距开怪还有多久"），读秒回跳时视为新的一轮预拉。
+    private long? _lastCountdownRemainingMs;
     private bool _hadCombatPhaseEntry;
     private string? _lastEffectivePhaseId;
     private int _lastObservedTransitionCount;
@@ -403,6 +405,21 @@ public sealed class TimelineInterpreter(
             _combatStartMs = nowMs;
         }
 
+        // 倒计时阶段把"距开怪剩余毫秒"映射为负的阶段时间：-15_000ms 即开怪前 15 秒。
+        // 读秒回跳（取消后重开）视为新的一轮预拉，否则负值监听本轮已经触发过就不会再响。
+        var countdownMs = inCombat ? null : frame.Encounter.CountdownRemainingMs;
+        var prePull = countdownMs is not null;
+        var countdownRestarted = false;
+        if (countdownMs is { } remaining)
+        {
+            countdownRestarted = _lastCountdownRemainingMs is { } prevRemaining && remaining > prevRemaining + 1_000;
+            _lastCountdownRemainingMs = remaining;
+        }
+        else
+        {
+            _lastCountdownRemainingMs = null;
+        }
+
         if (inCombat)
         {
             var prePhaseState = _phaseTracker.CurrentState;
@@ -422,9 +439,11 @@ public sealed class TimelineInterpreter(
 
         var phaseState = _phaseTracker.Tick(in frame, _variableValues);
         var effectivePhaseId = _hasPhaseGraph ? (phaseState.PhaseId ?? string.Empty) : "global";
-        var phaseElapsedMs = _hasPhaseGraph
-            ? phaseState.PhaseElapsedMs
-            : (inCombat ? Math.Max(0L, nowMs - _combatStartMs) : 0L);
+        var phaseElapsedMs = prePull
+            ? -countdownMs!.Value
+            : _hasPhaseGraph
+                ? phaseState.PhaseElapsedMs
+                : (inCombat ? Math.Max(0L, nowMs - _combatStartMs) : 0L);
 
         // 1. 阶段进入 / 重入切换时复位当前阶段监听项与感知器的单次访问状态，并触发 OnPhaseEnter 感知器。
         if (inCombat)
@@ -454,26 +473,38 @@ public sealed class TimelineInterpreter(
             encounterSensorHost?.EndFrame();
         }
 
+        // 倒计时取消后重新读秒：清空本轮预拉监听的单次状态。
+        if (prePull && countdownRestarted)
+            ResetPhaseVisitState(effectivePhaseId, resetWildcardPrevCondition: true);
+
         // 2. 在评估新触发之前先结算在途动态爆发暂缓与命令确认（阶段边界优先于超时判定）。
         UpdateDynamicHoldLease(nowMs, phaseState.TransitionCount);
         UpdatePendingConfirmations(in frame, nowMs, phaseState.TransitionCount);
 
-        // 3. 战斗中评估静态阶段爆发窗与监听项。
+        // 3. 战斗中评估静态阶段爆发窗与全部监听项；倒计时期间只评估负值偏移（预拉）监听项。
         var staticPhaseHold = false;
-        if (inCombat)
+        var staticPolicy = TimelineBurstPolicy.Unspecified;
+        var windowRemainingMs = 0L;
+        var nextWindowInMs = long.MaxValue;
+        long? windowElapsedMs = null;
+        if (inCombat || prePull)
         {
-            var combatElapsedMs = frame.Encounter.CombatElapsedMs is { } elapsed
-                ? Math.Max(0L, elapsed)
-                : Math.Max(0L, nowMs - _combatStartMs);
-            EvaluateStaticBurst(
-                effectivePhaseId,
-                phaseElapsedMs,
-                combatElapsedMs,
-                out staticPhaseHold,
-                out var staticPolicy,
-                out var windowRemainingMs,
-                out var nextWindowInMs,
-                out var windowElapsedMs);
+            // 静态爆发窗属于战斗时间轴，倒计时阶段保持静默，避免用负 phaseElapsedMs 误判。
+            if (inCombat)
+            {
+                var combatElapsedMs = frame.Encounter.CombatElapsedMs is { } elapsed
+                    ? Math.Max(0L, elapsed)
+                    : Math.Max(0L, nowMs - _combatStartMs);
+                EvaluateStaticBurst(
+                    effectivePhaseId,
+                    phaseElapsedMs,
+                    combatElapsedMs,
+                    out staticPhaseHold,
+                    out staticPolicy,
+                    out windowRemainingMs,
+                    out nextWindowInMs,
+                    out windowElapsedMs);
+            }
 
             scriptHost?.BeginFrame(in frame, phaseState, facts, _variableValues);
 
@@ -481,22 +512,31 @@ public sealed class TimelineInterpreter(
             for (var i = 0; i < watchIndices.Length; i++)
             {
                 var idx = watchIndices[i];
+                if (prePull && !IsPrePullWatch(_watches[idx]))
+                    continue;
                 EvaluateWatch(idx, effectivePhaseId, in frame, nowMs, phaseElapsedMs, phaseState.TransitionCount, scriptHost);
             }
 
-            RefreshBossCastCache(in frame);
-
-            if (scriptHost is not null && scriptHost.TryConsumePendingBurstHold(out var hold, out var maxDurationMs, out var phaseBound))
+            if (inCombat)
             {
-                if (hold)
-                    ArmDynamicHold(nowMs, maxDurationMs, phaseBound, phaseState.TransitionCount);
-                else
-                    _dynamicHoldActive = false;
+                RefreshBossCastCache(in frame);
+
+                if (scriptHost is not null && scriptHost.TryConsumePendingBurstHold(out var hold, out var maxDurationMs, out var phaseBound))
+                {
+                    if (hold)
+                        ArmDynamicHold(nowMs, maxDurationMs, phaseBound, phaseState.TransitionCount);
+                    else
+                        _dynamicHoldActive = false;
+                }
             }
 
             scriptHost?.EndFrame();
 
-            if (_dynamicHoldActive)
+            if (prePull)
+            {
+                BurstState = TimelineBurstState.Empty;
+            }
+            else if (_dynamicHoldActive)
             {
                 var effectiveNextIn = staticPolicy == TimelineBurstPolicy.Allowed && _dynamicHoldDeadlineMs > nowMs
                     ? Math.Min(nextWindowInMs, _dynamicHoldDeadlineMs - nowMs < windowRemainingMs ? _dynamicHoldDeadlineMs - nowMs : nextWindowInMs)
@@ -543,6 +583,15 @@ public sealed class TimelineInterpreter(
 
     private static bool IsCombatRelevant(in CombatFrame frame) =>
         frame.Encounter.InCombat == true || frame.Encounter.CountdownRemainingMs is not null;
+
+    // 只有时间锚点为负的监听项才在倒计时阶段评估；正偏移与非时间触发器仍只在战斗中运行。
+    private static bool IsPrePullWatch(TimelineCompiledWatch watch)
+        => watch.Kind switch
+        {
+            TimelineWatchKind.Mechanic => watch.TriggerOffsetMs is < 0,
+            TimelineWatchKind.PhaseTime => watch.OffsetMs < 0,
+            _ => false,
+        };
 
     private void ResetPhaseVisitState(string effectivePhaseId, bool resetWildcardPrevCondition)
     {
@@ -1681,6 +1730,7 @@ public sealed class TimelineInterpreter(
         _running = false;
         _combatStarted = false;
         _combatStartMs = 0;
+        _lastCountdownRemainingMs = null;
         _hadCombatPhaseEntry = false;
         _lastEffectivePhaseId = null;
         _lastObservedTransitionCount = 0;
@@ -1886,7 +1936,7 @@ public sealed class TimelineInterpreter(
             case TimelineWatchKind.Mechanic:
                 if (watch.LeadMs < 0
                     || watch.WindowMs <= 0
-                    || watch.TriggerOffsetMs is not >= 0
+                    || watch.TriggerOffsetMs is not >= TimelineEncounterEvent.MinPrePullOffsetMs
                     || string.IsNullOrWhiteSpace(watch.ResolvedPhaseId))
                 {
                     return false;
@@ -1894,7 +1944,7 @@ public sealed class TimelineInterpreter(
                 break;
 
             case TimelineWatchKind.PhaseTime:
-                if (watch.OffsetMs < 0 || watch.WindowMs <= 0)
+                if (watch.OffsetMs < TimelineEncounterEvent.MinPrePullOffsetMs || watch.WindowMs <= 0)
                     return false;
                 break;
 

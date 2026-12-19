@@ -1234,8 +1234,9 @@ public static class JobTimelineGenerator
                 return false;
             }
 
-            var remainInFrom = Math.Max(0L, _minPhaseDurations[u] - fromOffsetMs);
-            minElapsedMs = remainInFrom + mid + toOffsetMs;
+            // 预拉偏移为负（开怪前）时，从进战时刻起算，避免把倒计时长度误算进阶段剩余时间。
+            var remainInFrom = Math.Max(0L, _minPhaseDurations[u] - Math.Max(0L, fromOffsetMs));
+            minElapsedMs = Math.Max(0L, remainInFrom + mid + toOffsetMs);
             return true;
         }
 

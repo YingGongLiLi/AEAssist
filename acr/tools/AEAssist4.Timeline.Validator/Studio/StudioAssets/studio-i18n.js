@@ -205,7 +205,7 @@
       trackMit: ['机制监听与减伤（脚本只读投影）', '由 C# 脚本 OnMechanic(...) 声明。下方紫色虚线表示技能冷却（CD）覆盖；带 ⚡ 标记表示包含条件/轮询分支。点击可直接跳转到脚本源码行。'],
       trackRule: ['反应式监听（脚本只读投影）', '由 C# 脚本 OnPhaseEnter / AtPhaseTime / OnStatusApplied / OnBossCast / OnCombatEvent / OnPhaseFrame 声明。点击可直接跳转到脚本源码行。'],
       tableAction: ['明细表快捷操作', '点击任意行即可联动定位甘特图、属性面板与脚本源码；在 Boss 事件行可复制 OnMechanic(...) C# 脚本片段到剪贴板。'],
-      offsetMs: ['局部时机 (s)', '相对于当前 Phase 进入时刻（00:00.00）的秒数偏移（支持两位小数，保存时换算为 ms），不随前一阶段快慢而变化。'],
+      offsetMs: ['局部时机 (s)', '相对于当前 Phase 进入时刻（00:00.00）的秒数偏移（支持两位小数，保存时换算为 ms），不随前一阶段快慢而变化。填负数即落在开场倒计时（预拉）阶段，例如 -15 表示开怪前 15 秒；最早 -60 秒。负时机只在初始阶段的倒计时里触发。'],
       leadMs: ['提前量 (s)', '减伤相对于 Boss 判定或读条时间点提前多少秒施放（支持两位小数）。触发时机 = 事件时机 - 提前量。'],
       locked: ['锁定 (locked)', '勾选后标记为人工锁定保护项：后续重新生成或覆盖职业轴时，系统会保留该节点的时机与技能配置。'],
       origin: ['来源标记 (origin)', 'auto 表示工具自动推导，manual 表示经人工修改。拖动或改值后会自动标为 manual。'],
@@ -256,7 +256,7 @@
       trackMit: ['Mechanic Watches & Mitigation (Read-Only Projection)', 'Projected from C# OnMechanic(...) calls. Dashed underlines show cooldown coverage; ⚡ badges denote conditional Run/Poll handlers.'],
       trackRule: ['Reactive Watches (Read-Only Projection)', 'Projected from C# OnPhaseEnter / AtPhaseTime / OnStatusApplied / OnBossCast / OnCombatEvent / OnPhaseFrame calls. Click to jump to source code.'],
       tableAction: ['Table Quick Actions', 'Click any row to focus in Gantt, Inspector, and C# Scripts. On Boss rows in Combined mode, click the snippet button to copy an OnMechanic(...) template.'],
-      offsetMs: ['Local Offset (s)', 'Seconds elapsed since entering the current Phase (00:00.00), independent of kill speed in prior phases (up to 2 decimals; stored as ms).'],
+      offsetMs: ['Local Offset (s)', 'Seconds elapsed since entering the current Phase (00:00.00), independent of kill speed in prior phases (up to 2 decimals; stored as ms). A negative value places the event in the pre-pull countdown (e.g. -15 = 15s before combat start); earliest -60s. Negative offsets only fire during the countdown of the initial phase.'],
       leadMs: ['Lead Time (s)', 'How many seconds BEFORE the boss event this mitigation fires (Trigger = Event Offset - Lead, up to 2 decimals).'],
       locked: ['Locked Override', 'Marks this entry as protected so future regenerations or updates preserve your manual timing and action choice.'],
       origin: ['Origin', 'Indicates whether an entry was auto-generated or manually adjusted in the editor.'],
@@ -307,7 +307,7 @@
       trackMit: ['ギミック監視・軽減（スクリプト読取専用投影）', 'C# スクリプトの OnMechanic(...) から投影されます。破線はリキャスト範囲、⚡ は条件付き Run/Poll ハンドラを示します。'],
       trackRule: ['リアクティブ監視（スクリプト読取専用投影）', 'C# スクリプトの OnPhaseEnter / AtPhaseTime / OnStatusApplied / OnBossCast / OnCombatEvent / OnPhaseFrame から投影されます。'],
       tableAction: ['明細テーブル操作', '行クリックでガント・インスペクタ・C# スクリプトが連動します。ボス行では OnMechanic(...) の C# スニペットをコピーできます。'],
-      offsetMs: ['ローカル時刻 (s)', '現在のフェーズ突入（00:00.00）からの経過秒数です（小数第2位まで対応、保存時は ms 換算）。'],
+      offsetMs: ['ローカル時刻 (s)', '現在のフェーズ突入（00:00.00）からの経過秒数です（小数第2位まで対応、保存時は ms 換算）。負数は開戦前カウントダウン（例: -15 = 開戦15秒前、最も早く -60秒）。負の時刻は初期フェーズのカウントダウン中のみ発火します。'],
       leadMs: ['先行入力 (s)', 'ギミック判定より何秒早く軽減を使うか（小数第2位まで対応、発動時刻 = イベント時刻 - 先行量）。'],
       locked: ['ロック (locked)', '手動確定済みとして保護し、将来の再生成時にこの設定が上書きされないようにします。'],
       origin: ['由来 (origin)', 'auto は自動生成、manual は手動調整済みであることを示します。'],
@@ -381,6 +381,7 @@
       'track.phaseHeader': 'Phase 分段',
       'track.rulerPath': '整场路径时间轴',
       'track.rulerPhase': '阶段: ',
+      'track.prePull': '倒计时',
       'track.winTitle': '停手 / 状态窗口',
       'track.winSub': 'Boss 不可选中 / 无敌',
       'track.evTitle': 'Boss 伤害与机制',
@@ -597,6 +598,7 @@
       'track.phaseHeader': 'Phases',
       'track.rulerPath': 'Full Path Timeline',
       'track.rulerPhase': 'Phase: ',
+      'track.prePull': 'Pre-pull',
       'track.winTitle': 'Downtime / State',
       'track.winSub': 'Untargetable / Invuln',
       'track.evTitle': 'Boss Mechanics',
@@ -813,6 +815,7 @@
       'track.phaseHeader': 'Phase 区分',
       'track.rulerPath': '全体パスタイムライン',
       'track.rulerPhase': 'Phase: ',
+      'track.prePull': 'カウントダウン',
       'track.winTitle': '履行 / 状態',
       'track.winSub': '選択不可 / 無敵',
       'track.evTitle': 'ボスギミック',
@@ -1056,9 +1059,10 @@
   };
 
   S.fmtRulerTick = function (ms) {
-    const totalS = Math.max(0, Math.round(Number(ms || 0) / 1000));
+    const v = Number(ms || 0), neg = v < 0;
+    const totalS = Math.round(Math.abs(v) / 1000);
     const m = Math.floor(totalS / 60);
-    return `${String(m).padStart(2, '0')}:${String(totalS - m * 60).padStart(2, '0')}`;
+    return `${neg ? '-' : ''}${String(m).padStart(2, '0')}:${String(totalS - m * 60).padStart(2, '0')}`;
   };
 
   S.escapeHtml = str => String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');

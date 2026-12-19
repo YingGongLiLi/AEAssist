@@ -668,7 +668,8 @@ public sealed class TimelineScriptHost : IDisposable
 
         public void InvokeCommand(string commandName)
         {
-            if (string.IsNullOrWhiteSpace(commandName) || !host._commandNames.Contains(commandName))
+            if (string.IsNullOrWhiteSpace(commandName)
+                || !(host._commandNames.Contains(commandName) || TimelineBuiltInCommands.IsBuiltIn(commandName)))
             {
                 host.LogRateLimited(warning: true, $"Dropped undeclared command '{commandName}'.");
                 host.EmitActionDrop(commandName, "undeclared-command");
@@ -695,7 +696,8 @@ public sealed class TimelineScriptHost : IDisposable
 
         public void InvokeCommand(string commandName, string argName, TimelineValue argValue)
         {
-            if (string.IsNullOrWhiteSpace(commandName) || !host._commandNames.Contains(commandName))
+            if (string.IsNullOrWhiteSpace(commandName)
+                || !(host._commandNames.Contains(commandName) || TimelineBuiltInCommands.IsBuiltIn(commandName)))
             {
                 host.LogRateLimited(warning: true, $"Dropped undeclared command '{commandName}'.");
                 host.EmitActionDrop(commandName, "undeclared-command");
@@ -732,7 +734,8 @@ public sealed class TimelineScriptHost : IDisposable
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(commandName) || !host._commandNames.Contains(commandName))
+            if (string.IsNullOrWhiteSpace(commandName)
+                || !(host._commandNames.Contains(commandName) || TimelineBuiltInCommands.IsBuiltIn(commandName)))
             {
                 host.LogRateLimited(warning: true, $"Dropped undeclared command '{commandName}'.");
                 host.EmitActionDrop(commandName, "undeclared-command");

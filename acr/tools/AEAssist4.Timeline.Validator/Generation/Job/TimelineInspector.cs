@@ -492,9 +492,11 @@ public static class TimelineInspector
 
     private static string FormatMs(long ms)
     {
-        var totalSec = ms / 1000.0;
+        // 负值表示开怪前倒计时，保留符号而不是输出 "00:-15.0"。
+        var neg = ms < 0;
+        var totalSec = Math.Abs(ms) / 1000.0;
         var mins = (int)(totalSec / 60);
         var rem = totalSec - mins * 60;
-        return string.Create(CultureInfo.InvariantCulture, $"{mins:00}:{rem:00.0}");
+        return string.Create(CultureInfo.InvariantCulture, $"{(neg ? "-" : "")}{mins:00}:{rem:00.0}");
     }
 }

@@ -200,6 +200,7 @@ public static class TimelineL3Validator
     {
         var mutationKeys = new HashSet<string>(manifest.MutationKeys, StringComparer.Ordinal);
         var commandNames = new HashSet<string>(manifest.CommandNames, StringComparer.Ordinal);
+        TimelineBuiltInCommands.AddBuiltIns(commandNames);
         var hotkeyKeys = new HashSet<string>(manifest.HotkeyKeys, StringComparer.Ordinal);
         var actionKeys = new HashSet<string>(manifest.ActionKeys, StringComparer.Ordinal);
         var factNames = new HashSet<string>(manifest.FactNames, StringComparer.Ordinal);

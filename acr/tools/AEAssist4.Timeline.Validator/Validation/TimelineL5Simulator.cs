@@ -608,6 +608,10 @@ public static class TimelineL5Simulator
     {
         foreach (var item in expected)
         {
+            // 预拉（倒计时）触发点在进战之前，战斗轨迹从 t=0 起算，无法验证这类动作；交给 L1/L3 校验。
+            if (item.TriggerOffsetMs < 0)
+                continue;
+
             var matchingVisits = item.PhaseId is null
                 ? [new PhaseVisitRecord("global", 0, traj.SimDurationMs)]
                 : result.PhaseVisits.Where(v => string.Equals(v.PhaseId, item.PhaseId, StringComparison.Ordinal)).ToList();

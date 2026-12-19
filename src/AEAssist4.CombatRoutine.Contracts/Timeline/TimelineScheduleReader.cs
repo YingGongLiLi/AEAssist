@@ -243,7 +243,7 @@ public static class TimelineScheduleReader
 
         var events = new TimelineEncounterEvent[element.GetArrayLength()];
         var eventIndex = 0;
-        var previousOffset = 0L;
+        var previousOffset = TimelineEncounterEvent.MinPrePullOffsetMs;
         foreach (var entry in element.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.Object)
@@ -257,8 +257,9 @@ public static class TimelineScheduleReader
                 throw new FormatException($"Timeline schedule {origin} declares duplicate event id '{id}'.");
 
             var offsetMs = RequiredLong(entry, "offsetMs", origin);
-            if (offsetMs < 0)
-                throw new FormatException($"Timeline schedule {origin} event '{id}' has negative offsetMs {offsetMs}.");
+            // 负值表示倒计时（预拉）事件，例如 -15_000 表示开怪前 15 秒；下界防止笔误写出不可达的时刻。
+            if (offsetMs < TimelineEncounterEvent.MinPrePullOffsetMs)
+                throw new FormatException($"Timeline schedule {origin} event '{id}' has offsetMs {offsetMs} below the pre-pull limit ({TimelineEncounterEvent.MinPrePullOffsetMs}ms).");
             if (offsetMs < previousOffset)
                 throw new FormatException($"Timeline schedule {origin} event '{id}' is out of order ({offsetMs}ms < {previousOffset}ms).");
             previousOffset = offsetMs;

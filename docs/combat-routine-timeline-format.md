@@ -40,6 +40,18 @@
 
 > **说明**：旧式 JSON 行为树（`root` / `variables` / `rules` / `mitigationPlan` / `burstPlan`）与自由脚本接口已移除，出现未知顶层字段将在加载期被拒绝。
 
+## 开怪前倒计时（负偏移）
+
+`0` = 进战瞬间；事件的 `offsetMs` 与 `AtPhaseTime` / `OnMechanic` 触发点允许为负，表示开怪前的倒计时（预拉）阶段，下界 `-60_000`（开怪前 60 秒）。例如 `-15_000` 表示开怪前 15 秒。倒计时期间解释器用 `-CountdownRemainingMs` 作为阶段时间，只评估负锚点的时间监听项；正偏移监听项、阶段进入与战斗事件监听项仍只在战斗中运行。取消倒计时会复位本轮监听状态，重新读秒可再次触发。
+
+在 Timeline Studio 中，时间轴左侧有"倒计时"区，可直接把事件拖到 `00:00` 之前，或在属性面板把"局部时机 (s)"填成负数。职业脚本里可写：
+
+```csharp
+plan.AtPhaseTime("P1", -15_000, 1_000).UseCommand("util.sprint");
+```
+
+`util.sprint`（或 `sprint`）是宿主内置命令，无需 ACR 在 catalog 中声明；倒计时阶段由宿主 utility 路径请求疾跑。修改副本轴的负偏移会改变 `encounterHash`，记得同步职业轴的 `encounterHash`（Studio 有自动同步）。
+
 ## 受控阶段脚本契约（`ITimelineJobScript`）
 
 每个 `.job.json` 的 `scripts[]` 须声明至少一个带公共无参构造函数的公共非抽象非泛型类实现 `ITimelineJobScript`：
@@ -59,7 +71,7 @@ public interface ITimelineJobScript
 - 监听注册链（返回 `ITimelineWatchBuilder`）：
   - `OnMechanic(eventId, anchor, leadMs, windowMs)` / `OnMechanic(phaseId, eventId, ...)` / `OnMechanic(phaseId, actionId, occurrence, ...)`：按副本事件语义解析机制时间窗 `[triggerOffsetMs, triggerOffsetMs + windowMs)`，半开区间、不迟到补放。
   - `OnPhaseEnter(phaseId)`：每次进入目标阶段（含进战斗初始阶段与重入阶段）触发一次。
-  - `AtPhaseTime(phaseId, offsetMs, windowMs)`：阶段流逝时间进入 `[offsetMs, offsetMs + windowMs)` 触发。
+  - `AtPhaseTime(phaseId, offsetMs, windowMs)`：阶段流逝时间进入 `[offsetMs, offsetMs + windowMs)` 触发；`offsetMs` 可为负（倒计时，见上节）。
   - `OnStatusApplied(phaseId, statusId, scope, minStacks, minRemainingMs)`：按 `TimelineStatusScope`（`Player` / `CurrentTarget` / `Boss` / `AnyParty`）进行 `false -> true` 上升沿监听。
   - `OnBossCast(phaseId, actionId, stage, occurrence)`：监听 Boss 开始/完成读条（`occurrence = 0` 每次触发，`>= 1` 按阶段内第 N 次触发）。
   - `OnCombatEvent(phaseId, kind, actionId, actorDataId, occurrence)`：监听实时战斗事件。

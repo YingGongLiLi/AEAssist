@@ -50,6 +50,12 @@ public sealed partial class CombatRoutineService
 
     public bool InvokeNamedCommand(string name, string? invokerKey, IReadOnlyDictionary<string, TimelineValue>? arguments)
     {
+        // 宿主内置命令：时间轴/脚本无需 ACR catalog 声明即可在倒计时里请求疾跑。
+        // 时间轴预拉监听项通过命名命令派发，走宿主 utility 而非 Forced 优先级请求，
+        // 因此不会被倒计时窗口的 ACR 动作目录/织入门挡住。
+        if (TimelineBuiltInCommands.IsBuiltIn(name))
+            return RequestSprint("timeline").Succeeded;
+
         if (_rotation is null || string.IsNullOrWhiteSpace(name))
             return false;
 

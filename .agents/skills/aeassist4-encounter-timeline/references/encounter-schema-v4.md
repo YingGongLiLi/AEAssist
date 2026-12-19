@@ -77,7 +77,7 @@ Allowed properties per phase:
 Allowed properties:
 
 - `id` (`string`, globally unique across all phases & root)
-- `offsetMs` (`long >= 0`, relative to phase start or fight start; ordered by non-decreasing `offsetMs` within its container)
+- `offsetMs` (`long >= -60000`, relative to phase start or fight start; ordered by non-decreasing `offsetMs` within its container; `0` = combat start, negative = pre-pull countdown, e.g. `-15000` = 15s before pull; only negative-offset watches in the initial phase fire during countdown)
 - `actionId` (`uint >= 0`, `0` if untyped)
 - `name` (`string?`)
 - `castMs` (`long >= 0`, default `0`)

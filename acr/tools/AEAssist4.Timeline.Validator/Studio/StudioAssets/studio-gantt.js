@@ -800,11 +800,16 @@
       const plotMs = Math.max(viewStartMs, phaseStartInView + Number(w.offsetMs || 0));
       const targetName = w.directCommand ? (S.getSkillDisplayName(w.directCommand, 'command', profile) || w.directCommand) : (w.triggerSummary || w.actionKind || 'watch');
       const isPre = S.isPrePullWatch(w);
-      const label = `${isPre ? 'pre' : w.kind}: ${targetName}`;
+      // 预拉轨道已由带 pre 标识的预拉区和属性面板说明时机，条内只放技能名以省宽度。
+      const label = isPre ? targetName : `${w.kind}: ${targetName}`;
       const condBadge = w.isConditional ? `⚡ ${w.handlerMethodName || 'C#'}` : '';
       const cdMs = Number(w.cooldownMs || S.lookupCooldownMs(w.directCommand || '') || 0);
-      const textWidth = label.length * 8 + (condBadge ? (condBadge.length * 7 + 16) : 0) + 18;
-      reactItems.push({ w, plotMs, label, condBadge, cdMs, xStart: xOf(plotMs), visualWidth: Math.min(250, Math.max(94, textWidth)) });
+      const textWidth = S.measureBarText(label) + (condBadge ? S.measureBarText(condBadge) + 16 : 0) + 18;
+      const xStart = xOf(plotMs);
+      // 预拉监听条不得越过进战基准线（phase 起点），窄区间内用省略号截断，完整信息在悬停提示中。
+      const maxWidth = isPre ? Math.max(8, xOf(phaseStartInView) - xStart - 4) : 250;
+      const minWidth = isPre ? 42 : 94;
+      reactItems.push({ w, plotMs, label, condBadge, cdMs, xStart, visualWidth: Math.min(maxWidth, Math.max(minWidth, textWidth)) });
     });
     const laneReact = createLane(t('track.ruleTitle'), t('track.ruleSub'), 'trackRule', null);
     const packedReact = packRows(reactItems, 8), reactPitch = reactItems.some(x => x.cdMs > 0) ? 34 : 28;
@@ -819,7 +824,7 @@
       const bar = document.createElement('div');
       bar.className = `bar bar-readonly bar-reactive${w.isConditional ? ' bar-conditional' : ''}${S.state.selected && S.state.selected.key === key ? ' selected' : ''}`;
       bar.style.top = `${top}px`; bar.style.left = `${item.xStart}px`; bar.style.width = `${item.visualWidth}px`;
-      bar.title = `${S.isPrePullWatch(w) ? 'pre' : w.kind} (${w.triggerSummary || ''})${w.note ? ` · ${w.note}` : ''} @ ${fmtMs(item.plotMs)}${w.sourceSpan ? ` (${S.formatSourceSpanFull(w.sourceSpan)})` : ''}`;
+      bar.title = `${S.isPrePullWatch(w) ? 'pre · ' : ''}${item.label} (${w.triggerSummary || ''})${w.note ? ` · ${w.note}` : ''} @ ${fmtMs(item.plotMs)}${w.sourceSpan ? ` (${S.formatSourceSpanFull(w.sourceSpan)})` : ''}`;
       bar.innerHTML = `<span class="bar-lbl">${escapeHtml(item.label)}</span>${item.condBadge ? `<span class="badge-cond">${escapeHtml(item.condBadge)}</span>` : ''}`;
       bar.onclick = ev => { ev.stopPropagation(); S.selectItem({ lane: 'reactive', index: w.index, key }); };
       laneReact.appendChild(bar);

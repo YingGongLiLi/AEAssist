@@ -1110,6 +1110,16 @@
 
   S.isPrePullWatch = w => !!w && w.kind === 'PhaseTime' && Number(w.offsetMs || 0) < 0;
 
+  // 估算进度条文字宽度（CJK 全角按 11px、其余按 6.5px），用于条宽自适应与预拉区截断。
+  S.measureBarText = function (text) {
+    let w = 0;
+    for (const ch of String(text || '')) {
+      const c = ch.codePointAt(0);
+      w += (c >= 0x2E80 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF) ? 11 : 6.5;
+    }
+    return Math.ceil(w);
+  };
+
   S.getSkillDisplayName = function (key, actionKind = 'command', profile = null) {
     if (!key) return '';
     const activeProf = profile || S.getActiveProfile();

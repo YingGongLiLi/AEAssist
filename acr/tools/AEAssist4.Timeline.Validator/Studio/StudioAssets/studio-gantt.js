@@ -799,7 +799,8 @@
       const phaseStartInView = phaseStartById[pid] ?? 0;
       const plotMs = Math.max(viewStartMs, phaseStartInView + Number(w.offsetMs || 0));
       const targetName = w.directCommand ? (S.getSkillDisplayName(w.directCommand, 'command', profile) || w.directCommand) : (w.triggerSummary || w.actionKind || 'watch');
-      const label = `${w.kind}: ${targetName}`;
+      const isPre = S.isPrePullWatch(w);
+      const label = `${isPre ? 'pre' : w.kind}: ${targetName}`;
       const condBadge = w.isConditional ? `⚡ ${w.handlerMethodName || 'C#'}` : '';
       const cdMs = Number(w.cooldownMs || S.lookupCooldownMs(w.directCommand || '') || 0);
       const textWidth = label.length * 8 + (condBadge ? (condBadge.length * 7 + 16) : 0) + 18;
@@ -818,7 +819,7 @@
       const bar = document.createElement('div');
       bar.className = `bar bar-readonly bar-reactive${w.isConditional ? ' bar-conditional' : ''}${S.state.selected && S.state.selected.key === key ? ' selected' : ''}`;
       bar.style.top = `${top}px`; bar.style.left = `${item.xStart}px`; bar.style.width = `${item.visualWidth}px`;
-      bar.title = `${w.kind} (${w.triggerSummary || ''}) @ ${fmtMs(item.plotMs)}${w.sourceSpan ? ` (${S.formatSourceSpanFull(w.sourceSpan)})` : ''}`;
+      bar.title = `${isPre ? 'pre' : w.kind} (${w.triggerSummary || ''})${w.note ? ` · ${w.note}` : ''} @ ${fmtMs(item.plotMs)}${w.sourceSpan ? ` (${S.formatSourceSpanFull(w.sourceSpan)})` : ''}`;
       bar.innerHTML = `<span class="bar-lbl">${escapeHtml(item.label)}</span>${item.condBadge ? `<span class="badge-cond">${escapeHtml(item.condBadge)}</span>` : ''}`;
       bar.onclick = ev => { ev.stopPropagation(); S.selectItem({ lane: 'reactive', index: w.index, key }); };
       laneReact.appendChild(bar);
@@ -1015,11 +1016,12 @@
         const plotMs = (phaseStartById[pid] ?? 0) + Number(w.offsetMs || 0);
         const disp = w.directCommand ? (S.getSkillDisplayName(w.directCommand, 'command', profile) || w.directCommand) : (w.handlerMethodName || w.actionKind || 'watch');
         const badge = w.isConditional ? ` ⚡ ${w.handlerMethodName || 'C#'}` : '';
+        const kindLabel = S.isPrePullWatch(w) ? 'pre' : w.kind;
         rows.push({
           cat: 'reactive', key: `reactive:${w.index}`, sel: { lane: 'reactive', index: w.index, key: `reactive:${w.index}` },
           plotMs, phaseId: pid,
-          name: `${w.kind} → ${disp}${badge}`, titleAttr: S.formatSourceSpanFull(w.sourceSpan),
-          searchExtra: `${w.kind} ${w.triggerSummary || ''} ${w.directCommand || ''} ${w.handlerMethodName || ''} ${(w.sourceSpan && w.sourceSpan.filePath) || ''}`,
+          name: `${kindLabel} → ${disp}${badge}`, titleAttr: S.formatSourceSpanFull(w.sourceSpan),
+          searchExtra: `${w.kind} ${w.triggerSummary || ''} ${w.directCommand || ''} ${w.note || ''} ${w.handlerMethodName || ''} ${(w.sourceSpan && w.sourceSpan.filePath) || ''}`,
           params: `${w.triggerSummary || ''}${w.cooldownMs ? ` · CD ${fmtSec(w.cooldownMs)}` : ''}`,
           sourceSpan: w.sourceSpan
         });

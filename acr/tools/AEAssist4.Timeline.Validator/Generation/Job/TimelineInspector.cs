@@ -249,8 +249,11 @@ public static class TimelineInspector
             foreach (var rw in projection.ReactiveWatches)
             {
                 var actionDesc = FormatReactiveAction(rw);
+                var phaseLabel = rw.Kind == nameof(TimelineWatchKind.PhaseTime) && rw.OffsetMs < 0
+                    ? TimelinePhaseAliases.PrePullDisplay
+                    : rw.PhaseId;
                 sb.AppendLine(CultureInfo.InvariantCulture,
-                    $"| `{rw.PhaseId}` | `{rw.TriggerSummary}` | {actionDesc} | `{rw.SourceSpan.FilePath}:L{rw.SourceSpan.StartLine}` |");
+                    $"| `{phaseLabel}` | `{rw.TriggerSummary}` | {actionDesc} | `{rw.SourceSpan.FilePath}:L{rw.SourceSpan.StartLine}` |");
             }
             sb.AppendLine();
         }

@@ -6,7 +6,10 @@ namespace AEAssist4.CombatRoutine.Contracts;
 /// </summary>
 public interface ITimelineJobPlan
 {
-    /// <summary>声明本脚本覆盖的阶段 ID 列表（无阶段图副本可使用 <c>"*"</c> 或 <c>"global"</c>）。</summary>
+    /// <summary>
+    /// 声明本脚本覆盖的阶段 ID 列表（无阶段图副本可使用 <c>"*"</c> 或 <c>"global"</c>；
+    /// 也可使用 <c>"init"</c> 指代初始阶段）。
+    /// </summary>
     ITimelineJobPlan Phases(params string[] phaseIds);
 
     /// <summary>声明一个归属单次战斗 run 的布尔标志及其默认值。</summary>
@@ -48,7 +51,11 @@ public interface ITimelineJobPlan
     /// <summary>监听进入指定阶段的时刻（每进入一次触发一次）。</summary>
     ITimelineWatchBuilder OnPhaseEnter(string phaseId);
 
-    /// <summary>监听指定阶段内流逝时间进入 <c>[offsetMs, offsetMs + windowMs)</c> 窗口。</summary>
+    /// <summary>
+    /// 监听指定阶段内流逝时间进入 <c>[offsetMs, offsetMs + windowMs)</c> 窗口。
+    /// <paramref name="phaseId"/> 可写 <c>"init"</c>（<see cref="TimelinePhaseAliases.Initial"/>）指代初始阶段，
+    /// 组件内任意脚本都可声明倒计时（负偏移）监听，无需把 <c>"init"</c> 写进 <see cref="Phases"/>。
+    /// </summary>
     ITimelineWatchBuilder AtPhaseTime(string phaseId, long offsetMs, long windowMs = 2000);
 
     /// <summary>在指定阶段内监听作用域目标获得或满足层数/剩余时间条件的指定状态。</summary>

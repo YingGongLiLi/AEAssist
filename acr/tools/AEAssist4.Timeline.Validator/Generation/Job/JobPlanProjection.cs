@@ -538,7 +538,9 @@ public static class JobPlanProjector
         watch.Kind switch
         {
             TimelineWatchKind.PhaseEnter => $"PhaseEnter({watch.PhaseId})",
-            TimelineWatchKind.PhaseTime => string.Create(CultureInfo.InvariantCulture, $"AtPhaseTime({watch.PhaseId}, +{watch.OffsetMs}ms, {watch.WindowMs}ms)"),
+            TimelineWatchKind.PhaseTime => string.Create(
+                CultureInfo.InvariantCulture,
+                $"AtPhaseTime({(watch.OffsetMs < 0 ? TimelinePhaseAliases.PrePullDisplay : watch.PhaseId)}, {(watch.OffsetMs >= 0 ? "+" : string.Empty)}{watch.OffsetMs}ms, {watch.WindowMs}ms)"),
             TimelineWatchKind.StatusApplied => string.Create(CultureInfo.InvariantCulture, $"OnStatusApplied({watch.PhaseId}, {watch.StatusId}, {watch.StatusScope}, >={watch.MinStacks}x)"),
             TimelineWatchKind.BossCast => string.Create(CultureInfo.InvariantCulture, $"OnBossCast({watch.PhaseId}, {watch.CastActionId}, {watch.CastStage}, #{watch.Occurrence})"),
             TimelineWatchKind.CombatEvent => string.Create(CultureInfo.InvariantCulture, $"OnCombatEvent({watch.PhaseId}, {watch.EventKind}, {watch.CombatEventActionId}, #{watch.Occurrence})"),

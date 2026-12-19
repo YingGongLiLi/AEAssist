@@ -325,13 +325,16 @@
           addSpanButton('insp.handlerSpan', item.handlerMethodSpan, item.handlerMethodName || 'Handler');
         }
       } else if (sel.lane === 'reactive') {
+        const cmdDisp = item.directCommand
+          ? (() => { const n = S.getSkillDisplayName(item.directCommand, 'command'); return n && n !== item.directCommand ? `${n} [${item.directCommand}]` : item.directCommand; })()
+          : '';
         addKvBox([
-          [t('insp.kind'), item.kind],
-          [t('insp.phase'), item.phaseId],
+          [t('insp.kind'), S.isPrePullWatch(item) ? `${item.kind} (pre)` : item.kind],
+          [t('insp.phase'), S.isPrePullWatch(item) ? 'pre' : item.phaseId],
           [t('insp.offsetMs'), `${fmtMs(item.offsetMs)} (win ${S.fmtSec(item.windowMs || 0)})`],
           [t('insp.triggerSummary'), item.triggerSummary],
           [t('insp.actionKind'), item.isConditional ? `⚡ ${item.actionKind} (${item.handlerMethodName || 'C#'})` : item.actionKind],
-          [t('insp.directCmd'), item.directCommand || ''],
+          [t('insp.directCmd'), cmdDisp],
           [t('insp.cooldown'), item.cooldownMs ? S.fmtSec(item.cooldownMs) : ''],
           [t('insp.note'), item.note || ''],
         ]);

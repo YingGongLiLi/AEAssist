@@ -9,6 +9,9 @@ public sealed class P01_P1Script : ITimelineJobScript
     public void Configure(ITimelineJobPlan plan)
     {
         plan.Phases("p1");
+        plan.AtPhaseTime("init", -15_000, windowMs: 1_000)
+            .Note("开怪倒计时剩 15 秒疾跑")
+            .UseCommand("util.sprint");
 
         plan.AllowBurstWindow("p1", 5000, 20000);
         plan.AllowBurstWindow("p1", 125000, 140000);

@@ -82,6 +82,8 @@
 
     'arms-length': { 'zh-CN': '亲疏自行 (防击退)', 'en': "Arm's Length (Anti-KB)", 'ja': 'アームズレングス (ノックバック無効)' },
     'surecast': { 'zh-CN': '沉稳咏唱 (防击退)', 'en': 'Surecast (Anti-KB)', 'ja': '堅実魔 (ノックバック無効)' },
+    'util.sprint': { 'zh-CN': '疾跑', 'en': 'Sprint', 'ja': '疾走' },
+    'sprint': { aliasOf: 'util.sprint' },
     'ArmsLength': { aliasOf: 'arms-length' },
     'Surecast': { aliasOf: 'surecast' },
 
@@ -368,7 +370,7 @@
       'view.pathPrefix': '整场路径: ',
       'flow.in': '入口 ←',
       'flow.out': '出口 →',
-      'flow.initial': '初始阶段',
+      'flow.initial': 'pre',
       'flow.unreachable': '(无入口 — 不可达)',
       'flow.local': '阶段时长:',
       'flow.addTrans': '+ 跳转',
@@ -381,7 +383,7 @@
       'track.phaseHeader': 'Phase 分段',
       'track.rulerPath': '整场路径时间轴',
       'track.rulerPhase': '阶段: ',
-      'track.prePull': '倒计时',
+      'track.prePull': 'pre',
       'track.winTitle': '停手 / 状态窗口',
       'track.winSub': 'Boss 不可选中 / 无敌',
       'track.evTitle': 'Boss 伤害与机制',
@@ -585,7 +587,7 @@
       'view.pathPrefix': 'Path: ',
       'flow.in': 'From ←',
       'flow.out': 'To →',
-      'flow.initial': 'Initial Phase',
+      'flow.initial': 'pre',
       'flow.unreachable': '(Unreachable)',
       'flow.local': 'Duration:',
       'flow.addTrans': '+ Transition',
@@ -598,7 +600,7 @@
       'track.phaseHeader': 'Phases',
       'track.rulerPath': 'Full Path Timeline',
       'track.rulerPhase': 'Phase: ',
-      'track.prePull': 'Pre-pull',
+      'track.prePull': 'pre',
       'track.winTitle': 'Downtime / State',
       'track.winSub': 'Untargetable / Invuln',
       'track.evTitle': 'Boss Mechanics',
@@ -802,7 +804,7 @@
       'view.pathPrefix': 'パス: ',
       'flow.in': '入口 ←',
       'flow.out': '出口 →',
-      'flow.initial': '初期フェーズ',
+      'flow.initial': 'pre',
       'flow.unreachable': '(到達不可)',
       'flow.local': '長さ:',
       'flow.addTrans': '+ 遷移追加',
@@ -815,7 +817,7 @@
       'track.phaseHeader': 'Phase 区分',
       'track.rulerPath': '全体パスタイムライン',
       'track.rulerPhase': 'Phase: ',
-      'track.prePull': 'カウントダウン',
+      'track.prePull': 'pre',
       'track.winTitle': '履行 / 状態',
       'track.winSub': '選択不可 / 無敵',
       'track.evTitle': 'ボスギミック',
@@ -1105,6 +1107,8 @@
     }
     return cur || null;
   }
+
+  S.isPrePullWatch = w => !!w && w.kind === 'PhaseTime' && Number(w.offsetMs || 0) < 0;
 
   S.getSkillDisplayName = function (key, actionKind = 'command', profile = null) {
     if (!key) return '';

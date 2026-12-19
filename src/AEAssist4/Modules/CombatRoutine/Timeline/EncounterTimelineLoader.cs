@@ -951,7 +951,7 @@ public sealed class EncounterTimelineLoader
                 case TimelineWatchActionKind.Command:
                 {
                     var cmdName = watch.CommandName ?? string.Empty;
-                    if (!commandNames.Contains(cmdName))
+                    if (!commandNames.Contains(cmdName) && !TimelineBuiltInCommands.IsBuiltIn(cmdName))
                     {
                         diagnostic = $"Timeline watch references undeclared command '{cmdName}'.";
                         return false;
@@ -1000,7 +1000,7 @@ public sealed class EncounterTimelineLoader
                 for (var c = 0; c < effects.Commands.Count; c++)
                 {
                     var cmd = effects.Commands[c];
-                    if (!commandNames.Contains(cmd.CommandName))
+                    if (!commandNames.Contains(cmd.CommandName) && !TimelineBuiltInCommands.IsBuiltIn(cmd.CommandName))
                     {
                         diagnostic = $"Timeline script handler references undeclared command '{cmd.CommandName}'.";
                         return false;

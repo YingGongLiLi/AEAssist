@@ -133,6 +133,94 @@ public sealed class TimelineInterpreterTests
     }
 
     [Fact]
+    public void InitAliasResolvesInitialPhaseAndAnyScriptCanDeclarePrePullWatches()
+    {
+        const string source = """
+            using AEAssist4.CombatRoutine.Contracts;
+
+            namespace PrePullScripts;
+
+            public sealed class LaterPhaseScript : ITimelineJobScript
+            {
+                public void Configure(ITimelineJobPlan plan)
+                {
+                    plan.Phases("p2");
+                    plan.AtPhaseTime("init", -15_000, 500).UseCommand("prepull.sprint");
+                    plan.AtPhaseTime("init", 2_000, 500).UseCommand("after-start");
+                }
+            }
+            """;
+
+        var schedule = new TimelineSchedule(
+            60_000,
+            [],
+            [],
+            [],
+            [],
+            [],
+            new TimelinePhaseGraph("p1",
+            [
+                new TimelinePhase("p1", "P1", null, [], [], [], []),
+                new TimelinePhase("p2", "P2", null, [], [], [], []),
+            ]));
+
+        using var compiled = CompileScript(source, out var plan, schedule);
+        var prePullWatch = Assert.Single(plan.Watches, static w => w.CommandName == "prepull.sprint");
+        Assert.Equal("p1", prePullWatch.PhaseId);
+        var afterStartWatch = Assert.Single(plan.Watches, static w => w.CommandName == "after-start");
+        Assert.Equal("p1", afterStartWatch.PhaseId);
+
+        using var host = CreateHost(compiled, plan, schedule, "prepull.sprint", "after-start");
+        var interpreter = Publish(compiled, plan, schedule);
+
+        // "init" 解析为初始阶段 p1：倒计时剩 15 秒时触发，即使该脚本只声明了 p2。
+        Assert.Equal(["prepull.sprint"], TickCountdown(interpreter, 1000, 15_000, host));
+        Assert.Empty(TickCountdown(interpreter, 1100, 14_000, host));
+
+        // 正偏移监听在倒计时期间静默，进战后按初始阶段本地时间 2 秒触发。
+        Assert.Empty(TickCountdown(interpreter, 1200, 2_000, host));
+        Assert.Empty(TickWithHost(interpreter, 2000, host));
+        Assert.Empty(TickWithHost(interpreter, 3000, host));
+        Assert.Equal(["after-start"], TickWithHost(interpreter, 4000, host));
+    }
+
+    [Fact]
+    public void InitPhaseTokenIsAcceptedInPhasesDeclaration()
+    {
+        const string source = """
+            using AEAssist4.CombatRoutine.Contracts;
+
+            namespace PrePullScripts;
+
+            public sealed class PrePullOnlyScript : ITimelineJobScript
+            {
+                public void Configure(ITimelineJobPlan plan)
+                {
+                    plan.Phases("init");
+                    plan.AtPhaseTime("init", -15_000, 500).UseCommand("util.sprint");
+                }
+            }
+            """;
+
+        var schedule = new TimelineSchedule(
+            60_000,
+            [],
+            [],
+            [],
+            [],
+            [],
+            new TimelinePhaseGraph("p1",
+            [
+                new TimelinePhase("p1", "P1", null, [], [], [], []),
+            ]));
+
+        using var compiled = CompileScript(source, out var plan, schedule);
+        Assert.Contains("p1", plan.DeclaredPhases);
+        var watch = Assert.Single(plan.Watches);
+        Assert.Equal("p1", watch.PhaseId);
+    }
+
+    [Fact]
     public void PhaseEnterPhaseTimeAndPhaseFrameRespectVisitAndPollSemantics()
     {
         const string source = """

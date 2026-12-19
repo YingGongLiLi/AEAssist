@@ -231,6 +231,28 @@ public sealed class EncounterTimelineLoaderTests
     }
 
     [Fact]
+    public void AcceptsBuiltInSprintCommandWithoutCatalogDeclaration()
+    {
+        const string script = """
+            using AEAssist4.CombatRoutine.Contracts;
+            public sealed class BuiltInSprintScript : ITimelineJobScript
+            {
+                public void Configure(ITimelineJobPlan plan)
+                {
+                    plan.Phases("*");
+                    plan.OnPhaseEnter("*").UseCommand("util.sprint");
+                }
+            }
+            """;
+
+        var result = LoadJobScript(script);
+
+        Assert.Equal(EncounterTimelineLoadOutcome.Loaded, result.Outcome);
+        Assert.NotNull(result.CompiledScript);
+        result.CompiledScript!.Dispose();
+    }
+
+    [Fact]
     public void RejectsInvalidCommandSpecArgumentsAtLoadTime()
     {
         var specs = new Dictionary<string, CommandSpec>(StringComparer.Ordinal)

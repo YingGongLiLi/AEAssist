@@ -40,6 +40,9 @@ public static class TimelineScriptPlanExtractor
         var knownEncounterPhases = encounterSchedule?.PhaseGraph is { } graph
             ? graph.Phases.Select(static p => p.Id).ToHashSet(StringComparer.Ordinal)
             : null;
+        var initialPhaseId = encounterSchedule?.PhaseGraph?.InitialPhaseId ?? "global";
+        string ResolvePhaseId(string phaseId)
+            => TimelinePhaseAliases.IsInitial(phaseId) ? initialPhaseId : phaseId;
 
         var allDeclaredPhases = new List<string>();
         var allDeclaredPhaseSet = new HashSet<string>(StringComparer.Ordinal);
@@ -81,16 +84,17 @@ public static class TimelineScriptPlanExtractor
             {
                 for (var p = 0; p < builder.PhasesList.Count; p++)
                 {
-                    var phaseId = builder.PhasesList[p];
-                    if (string.IsNullOrWhiteSpace(phaseId))
+                    var rawPhaseId = builder.PhasesList[p];
+                    if (string.IsNullOrWhiteSpace(rawPhaseId))
                     {
                         AddError(diagnostics, "TLPL003", $"Script '{className}' declared an empty phase ID in Phases(...).", scriptPhasesSpan);
                         continue;
                     }
 
+                    var phaseId = ResolvePhaseId(rawPhaseId);
                     if (!scriptDeclaredPhases.Add(phaseId))
                     {
-                        AddError(diagnostics, "TLPL003", $"Script '{className}' declared duplicate phase ID '{phaseId}' in Phases(...).", scriptPhasesSpan);
+                        AddError(diagnostics, "TLPL003", $"Script '{className}' declared duplicate phase ID '{rawPhaseId}' in Phases(...).", scriptPhasesSpan);
                         continue;
                     }
 
@@ -172,7 +176,8 @@ public static class TimelineScriptPlanExtractor
             // 3. 校验并记录阶段本地爆发窗。
             for (var b = 0; b < builder.BurstWindowsList.Count; b++)
             {
-                var (phaseId, startMs, endMs, mode) = builder.BurstWindowsList[b];
+                var (rawPhaseId, startMs, endMs, mode) = builder.BurstWindowsList[b];
+                var phaseId = ResolvePhaseId(rawPhaseId);
                 var span = classMeta is not null && b < classMeta.BurstWindowSpans.Count
                     ? classMeta.BurstWindowSpans[b]
                     : scriptPhasesSpan;
@@ -182,7 +187,7 @@ public static class TimelineScriptPlanExtractor
                     AddError(
                         diagnostics,
                         "TLPL005",
-                        $"Burst window phase '{phaseId}' is not declared in script '{className}' Phases(...).",
+                        $"Burst window phase '{rawPhaseId}' is not declared in script '{className}' Phases(...).",
                         span);
                 }
 
@@ -223,14 +228,18 @@ public static class TimelineScriptPlanExtractor
                 }
 
                 // 验证 phaseId 归属与参数基础合法性。
-                if (recorded.Kind != TimelineWatchKind.Mechanic || recorded.PhaseId.Length > 0)
+                var rawWatchPhaseId = recorded.PhaseId;
+                var watchPhaseId = ResolvePhaseId(rawWatchPhaseId);
+                var isInitialAlias = TimelinePhaseAliases.IsInitial(rawWatchPhaseId);
+                if (recorded.Kind != TimelineWatchKind.Mechanic || rawWatchPhaseId.Length > 0)
                 {
-                    if (!IsPhaseInDeclaredScope(recorded.PhaseId, scriptDeclaredPhases, scriptAllowsWildcard))
+                    // "init" 是任意脚本都可声明的初始阶段别名（每个 P 的脚本可独立选择是否带倒计时监听）。
+                    if (!isInitialAlias && !IsPhaseInDeclaredScope(watchPhaseId, scriptDeclaredPhases, scriptAllowsWildcard))
                     {
                         AddError(
                             diagnostics,
                             "TLPL005",
-                            $"Watch phase '{recorded.PhaseId}' is not declared in script '{className}' Phases(...).",
+                            $"Watch phase '{rawWatchPhaseId}' is not declared in script '{className}' Phases(...).",
                             watchSpan);
                     }
                 }
@@ -249,6 +258,7 @@ public static class TimelineScriptPlanExtractor
                 {
                     ResolveMechanicWatch(
                         recorded,
+                        watchPhaseId,
                         encounterSchedule,
                         scriptDeclaredPhases,
                         scriptAllowsWildcard,
@@ -263,7 +273,7 @@ public static class TimelineScriptPlanExtractor
                         out resolvedSkippable);
                 }
 
-                var effectivePhaseId = resolvedPhaseId ?? recorded.PhaseId;
+                var effectivePhaseId = resolvedPhaseId ?? watchPhaseId;
 
                 allWatches.Add(new TimelineCompiledWatch(
                     allWatches.Count,
@@ -438,6 +448,7 @@ public static class TimelineScriptPlanExtractor
 
     private static void ResolveMechanicWatch(
         RecordedWatch watch,
+        string requestedPhaseId,
         TimelineSchedule schedule,
         HashSet<string> scriptDeclaredPhases,
         bool scriptAllowsWildcard,
@@ -496,19 +507,19 @@ public static class TimelineScriptPlanExtractor
 
             (matchedEvent, matchedPhase) = matches[0];
 
-            if (watch.PhaseId.Length > 0
-                && watch.PhaseId != "*"
-                && !string.Equals(matchedPhase, watch.PhaseId, StringComparison.Ordinal))
+            if (requestedPhaseId.Length > 0
+                && requestedPhaseId != "*"
+                && !string.Equals(matchedPhase, requestedPhaseId, StringComparison.Ordinal))
             {
                 AddError(
                     diagnostics,
                     "TLPL009",
-                    $"OnMechanic('{watch.PhaseId}', '{reqEventId}') resolved event belongs to phase '{matchedPhase}', not '{watch.PhaseId}'.",
+                    $"OnMechanic('{watch.PhaseId}', '{reqEventId}') resolved event belongs to phase '{matchedPhase}', not '{requestedPhaseId}'.",
                     span);
                 return;
             }
 
-            if (watch.PhaseId.Length == 0 && !IsPhaseInDeclaredScope(matchedPhase, scriptDeclaredPhases, scriptAllowsWildcard))
+            if (requestedPhaseId.Length == 0 && !IsPhaseInDeclaredScope(matchedPhase, scriptDeclaredPhases, scriptAllowsWildcard))
             {
                 AddError(
                     diagnostics,
@@ -522,7 +533,7 @@ public static class TimelineScriptPlanExtractor
             if (reqActionId == 0 || reqOcc < 1)
                 return;
 
-            var phaseId = watch.PhaseId;
+            var phaseId = requestedPhaseId;
             var candidates = CollectActionCandidates(schedule, phaseId, reqActionId);
             if (candidates.Count == 0)
             {

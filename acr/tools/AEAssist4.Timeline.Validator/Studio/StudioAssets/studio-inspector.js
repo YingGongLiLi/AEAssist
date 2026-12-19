@@ -326,10 +326,10 @@
         }
       } else if (sel.lane === 'reactive') {
         const cmdDisp = item.directCommand
-          ? (() => { const n = S.getSkillDisplayName(item.directCommand, 'command'); return n && n !== item.directCommand ? `${n} [${item.directCommand}]` : item.directCommand; })()
+          ? (S.getSkillDisplayName(item.directCommand, 'command') || item.directCommand)
           : '';
         addKvBox([
-          [t('insp.kind'), S.isPrePullWatch(item) ? `${item.kind} (pre)` : item.kind],
+          [t('insp.kind'), item.kind],
           [t('insp.phase'), S.isPrePullWatch(item) ? 'pre' : item.phaseId],
           [t('insp.offsetMs'), `${fmtMs(item.offsetMs)} (win ${S.fmtSec(item.windowMs || 0)})`],
           [t('insp.triggerSummary'), item.triggerSummary],

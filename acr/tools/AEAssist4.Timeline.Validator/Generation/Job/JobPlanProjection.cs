@@ -534,13 +534,20 @@ public static class JobPlanProjector
         return !string.IsNullOrWhiteSpace(watch.Note) ? watch.Note! : watch.ActionKind.ToString();
     }
 
+    private static string FormatCompactSeconds(long ms) =>
+        string.Create(CultureInfo.InvariantCulture, $"{ms / 1000m:0.##}s");
+
     private static string BuildReactiveTriggerSummary(TimelineCompiledWatch watch) =>
         watch.Kind switch
         {
             TimelineWatchKind.PhaseEnter => $"PhaseEnter({watch.PhaseId})",
+            // 倒计时（负偏移）用紧凑摘要：pre -15s (win 1s)，避免属性面板与明细表被长串占满。
+            TimelineWatchKind.PhaseTime when watch.OffsetMs < 0 => string.Create(
+                CultureInfo.InvariantCulture,
+                $"{TimelinePhaseAliases.PrePullDisplay} {FormatCompactSeconds(watch.OffsetMs)} (win {FormatCompactSeconds(watch.WindowMs)})"),
             TimelineWatchKind.PhaseTime => string.Create(
                 CultureInfo.InvariantCulture,
-                $"AtPhaseTime({(watch.OffsetMs < 0 ? TimelinePhaseAliases.PrePullDisplay : watch.PhaseId)}, {(watch.OffsetMs >= 0 ? "+" : string.Empty)}{watch.OffsetMs}ms, {watch.WindowMs}ms)"),
+                $"AtPhaseTime({watch.PhaseId}, +{watch.OffsetMs}ms, {watch.WindowMs}ms)"),
             TimelineWatchKind.StatusApplied => string.Create(CultureInfo.InvariantCulture, $"OnStatusApplied({watch.PhaseId}, {watch.StatusId}, {watch.StatusScope}, >={watch.MinStacks}x)"),
             TimelineWatchKind.BossCast => string.Create(CultureInfo.InvariantCulture, $"OnBossCast({watch.PhaseId}, {watch.CastActionId}, {watch.CastStage}, #{watch.Occurrence})"),
             TimelineWatchKind.CombatEvent => string.Create(CultureInfo.InvariantCulture, $"OnCombatEvent({watch.PhaseId}, {watch.EventKind}, {watch.CombatEventActionId}, #{watch.Occurrence})"),

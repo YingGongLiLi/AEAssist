@@ -336,6 +336,7 @@ public static class TimelineL4Validator
             var commandNames = manifest is not null
                 ? new HashSet<string>(manifest.CommandNames, StringComparer.Ordinal)
                 : new HashSet<string>(StringComparer.Ordinal);
+            TimelineBuiltInCommands.AddBuiltIns(commandNames);
             var hotkeyKeys = manifest is not null
                 ? new HashSet<string>(manifest.HotkeyKeys, StringComparer.Ordinal)
                 : new HashSet<string>(StringComparer.Ordinal);

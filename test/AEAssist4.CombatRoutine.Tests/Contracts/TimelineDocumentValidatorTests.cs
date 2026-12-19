@@ -399,6 +399,28 @@ public sealed class TimelineDocumentValidatorTests
     }
 
     [Fact]
+    public void PrePullEventOffsetIsAcceptedWithinBound()
+    {
+        const string scheduleJson = """
+            {
+              "lengthMs": 60000,
+              "events": [
+                { "id": "pre", "offsetMs": -15000, "actionId": 0, "kind": "mechanic" },
+                { "id": "pull", "offsetMs": 0, "actionId": 0, "kind": "raidwide" }
+              ]
+            }
+            """;
+
+        using var document = JsonDocument.Parse(scheduleJson);
+        var schedule = TimelineScheduleReader.Read(document.RootElement, "prepull.json");
+        Assert.Equal(-15_000, schedule.Events[0].OffsetMs);
+        Assert.Equal(0, schedule.Events[1].OffsetMs);
+
+        using var tooEarly = JsonDocument.Parse(scheduleJson.Replace("-15000", "-60001", StringComparison.Ordinal));
+        Assert.Throws<FormatException>(() => TimelineScheduleReader.Read(tooEarly.RootElement, "too-early.json"));
+    }
+
+    [Fact]
     public void PhaseTriggerExtendedMonitoringKindsAndExpectedDurationRoundTripAndValidate()
     {
         const string json = """

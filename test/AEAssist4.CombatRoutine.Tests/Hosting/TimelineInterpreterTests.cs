@@ -76,6 +76,63 @@ public sealed class TimelineInterpreterTests
     }
 
     [Fact]
+    public void NegativeOffsetWatchesFireOnlyDuringCountdownAndReArmOnRestart()
+    {
+        const string source = """
+            using AEAssist4.CombatRoutine.Contracts;
+
+            namespace PrePullScripts;
+
+            public sealed class PrePullScript : ITimelineJobScript
+            {
+                public void Configure(ITimelineJobPlan plan)
+                {
+                    plan.Phases("p1");
+                    plan.AtPhaseTime("p1", -15_000, 500).UseCommand("prepull.sprint");
+                    plan.AtPhaseTime("p1", 1_000, 500).UseCommand("incombat.only");
+                    plan.OnMechanic("pre-ev", TimelineAnchor.Start, leadMs: 1000, windowMs: 500).UseCommand("prepull.mech");
+                }
+            }
+            """;
+
+        var schedule = new TimelineSchedule(
+            60_000,
+            [],
+            [],
+            [],
+            [],
+            [],
+            new TimelinePhaseGraph("p1",
+            [
+                new TimelinePhase("p1", "P1", null, [],
+                [
+                    new TimelineEncounterEvent("pre-ev", -4_000, 0, "Pre-pull", 0, 0, TimelineEncounterEventKind.Mechanic, TimelineDamageType.Unknown, TimelineEventSeverity.Low, "p1"),
+                ], [], []),
+            ]));
+
+        using var compiled = CompileScript(source, out var plan, schedule);
+        using var host = CreateHost(compiled, plan, schedule, "prepull.sprint", "prepull.mech", "incombat.only");
+        var interpreter = Publish(compiled, plan, schedule);
+
+        // remaining=15000 -> 阶段时间 -15000，命中预拉窗口。
+        Assert.Equal(["prepull.sprint"], TickCountdown(interpreter, 1000, 15_000, host));
+        Assert.Empty(TickCountdown(interpreter, 1100, 14_000, host));
+
+        // 事件锚点 -4000、lead 1000 -> 触发点 -5000，窗口 [-5000, -4500)。
+        Assert.Equal(["prepull.mech"], TickCountdown(interpreter, 1200, 5_000, host));
+
+        // 正偏移监听项在倒计时期间仍然静默。
+        Assert.Empty(TickCountdown(interpreter, 1300, 500, host));
+
+        // 取消后重新读秒：预拉监听项重新武装。
+        Assert.Equal(["prepull.sprint"], TickCountdown(interpreter, 1400, 15_000, host));
+
+        // 进战后负偏移监听项不再重复触发，正偏移监听项按正常时间轴运行。
+        Assert.Empty(TickWithHost(interpreter, 2000, host));
+        Assert.Equal(["incombat.only"], TickWithHost(interpreter, 3000, host));
+    }
+
+    [Fact]
     public void PhaseEnterPhaseTimeAndPhaseFrameRespectVisitAndPollSemantics()
     {
         const string source = """

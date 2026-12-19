@@ -68,6 +68,11 @@ public enum TimelineEventSeverity : byte
 /// </summary>
 public sealed record TimelineEncounterEvent
 {
+    /// <summary>
+    /// 事件允许的最早偏移：开怪前 60 秒。负值表示倒计时（预拉）阶段，0 表示进战瞬间。
+    /// </summary>
+    public const long MinPrePullOffsetMs = -60_000;
+
     /// <summary>构造一条副本机制事件；标签列表会被复制为不可变副本。</summary>
     public TimelineEncounterEvent(
         string id,
@@ -84,7 +89,8 @@ public sealed record TimelineEncounterEvent
         IReadOnlyList<string>? tags = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        ArgumentOutOfRangeException.ThrowIfNegative(offsetMs);
+        if (offsetMs < MinPrePullOffsetMs)
+            throw new ArgumentOutOfRangeException(nameof(offsetMs), offsetMs, $"Event offset must be >= {MinPrePullOffsetMs}ms (pre-pull countdown).");
         ArgumentOutOfRangeException.ThrowIfNegative(castMs);
         ArgumentOutOfRangeException.ThrowIfNegative(impactOffsetMs);
         if (!Enum.IsDefined(kind))
@@ -128,7 +134,10 @@ public sealed record TimelineEncounterEvent
     /// <summary>事件唯一标识。</summary>
     public string Id { get; }
 
-    /// <summary>事件相对所属阶段（或战斗起点）的时间偏移（毫秒）。</summary>
+    /// <summary>
+    /// 事件相对所属阶段（或战斗起点）的时间偏移（毫秒）。负值落在倒计时（预拉）阶段，
+    /// 最早为 <see cref="MinPrePullOffsetMs"/>；0 表示进战瞬间。
+    /// </summary>
     public long OffsetMs { get; }
 
     /// <summary>关联的游戏技能 ID（0 表示无特定技能 ID）。</summary>

@@ -143,11 +143,11 @@
 
       addSingle('insp.name', mkText(ev.name || '', val => { S.pushUndo(); ev.name = val.trim() || undefined; S.markEncounterDirty(); S.renderWorkspace(); }));
       addPair('insp.offsetMs', mkSecNum(ev.offsetMs || 0, valMs => {
-        S.pushUndo(); const oldOff = Number(ev.offsetMs || 0); ev.offsetMs = Math.max(0, Math.round(valMs));
+        S.pushUndo(); const oldOff = Number(ev.offsetMs || 0); ev.offsetMs = Math.max(S.PRE_PULL_LIMIT_MS, Math.round(valMs));
         if (info.phaseRef) S.sortPhaseEventsAndSyncMitigations(info.phaseRef, ev, oldOff);
         else if (sched && Array.isArray(sched.events)) sched.events.sort((a, b) => a.offsetMs - b.offsetMs);
         S.markEncounterDirty(); S.renderWorkspace();
-      }, 0), 'offsetMs',
+      }, S.PRE_PULL_LIMIT_MS / 1000), 'offsetMs',
       'insp.castMs', mkSecNum(ev.castMs || 0, valMs => { S.pushUndo(); ev.castMs = Math.max(0, Math.round(valMs)); S.markEncounterDirty(); S.renderWorkspace(); }, 0), null);
 
       addPair('insp.kind', mkEnumSelect('eventKind', S.EVENT_KINDS, ev.kind || 'Mechanic', val => { S.pushUndo(); ev.kind = val; S.markEncounterDirty(); S.renderWorkspace(); }), null,
@@ -382,7 +382,9 @@
     if (kind === 'event') {
       if (!S.state.encounterDoc) return; S.pushUndo();
       const targetArr = activePh ? (activePh.events || (activePh.events = [])) : (sched.events || (sched.events = []));
-      const newOff = explicitLocalMs ?? (targetArr.length > 0 ? Number(targetArr[targetArr.length - 1].offsetMs || 0) + 10000 : 10000);
+      const newOff = explicitLocalMs === undefined
+        ? (targetArr.length > 0 ? Number(targetArr[targetArr.length - 1].offsetMs || 0) + 10000 : 10000)
+        : Math.max(S.PRE_PULL_LIMIT_MS, Math.round(explicitLocalMs));
       const prefix = (activePh ? activePh.id : 'ev').toLowerCase().replace(/[^a-z0-9]/g, ''), eventMap = S.buildEventLookup();
       let n = targetArr.length + 1; while (eventMap[`${prefix}-ev-${n}`]) n++;
       const newEv = { id: `${prefix}-ev-${n}`, offsetMs: newOff, actionId: 10000, name: 'New Mechanic', castMs: 4000, kind: 'Raidwide', damageType: 'Magical', severity: 'High' };
@@ -449,7 +451,7 @@
     const sel = S.state.selected; if (!sel) return;
     if (sel.lane === 'event') {
       const info = S.buildEventLookup()[sel.eventId]; if (!info) return;
-      S.pushUndo(); const oldOff = Number(info.ev.offsetMs || 0); info.ev.offsetMs = Math.max(0, oldOff + deltaMs);
+      S.pushUndo(); const oldOff = Number(info.ev.offsetMs || 0); info.ev.offsetMs = Math.max(S.PRE_PULL_LIMIT_MS, oldOff + deltaMs);
       if (info.phaseRef) S.sortPhaseEventsAndSyncMitigations(info.phaseRef, info.ev, oldOff);
       else if (S.getSchedule()?.events) S.getSchedule().events.sort((a, b) => a.offsetMs - b.offsetMs);
       S.markEncounterDirty();

@@ -369,8 +369,9 @@ public static class TimelineScriptPlanExtractor
     {
         if (watch.Kind == TimelineWatchKind.PhaseTime)
         {
-            if (watch.OffsetMs < 0 || watch.WindowMs <= 0)
-                AddError(diagnostics, "TLPL005", $"AtPhaseTime offsetMs ({watch.OffsetMs}) must be >= 0 and windowMs ({watch.WindowMs}) must be > 0.", span);
+            // 负偏移落在倒计时（预拉）阶段；0 = 进战瞬间。下界与副本轴事件保持一致。
+            if (watch.OffsetMs < TimelineEncounterEvent.MinPrePullOffsetMs || watch.WindowMs <= 0)
+                AddError(diagnostics, "TLPL005", $"AtPhaseTime offsetMs ({watch.OffsetMs}) must be >= {TimelineEncounterEvent.MinPrePullOffsetMs} (negative means pre-pull countdown) and windowMs ({watch.WindowMs}) must be > 0.", span);
         }
         else if (watch.Kind == TimelineWatchKind.Mechanic)
         {
@@ -570,16 +571,18 @@ public static class TimelineScriptPlanExtractor
         resolvedSkippable = matchedEvent.Skippable;
 
         var anchorMs = watch.Anchor == TimelineAnchor.Impact ? matchedEvent.ImpactAtMs : matchedEvent.OffsetMs;
-        if (watch.LeadMs > anchorMs)
+        // leadMs 超过锚点即落到倒计时阶段，这是声明预拉动作的正常写法；只有越过下界才需要钳制并告警。
+        var rawTriggerMs = anchorMs - watch.LeadMs;
+        if (rawTriggerMs < TimelineEncounterEvent.MinPrePullOffsetMs)
         {
             AddWarning(
                 diagnostics,
                 "TLPLW01",
-                $"OnMechanic leadMs ({watch.LeadMs}ms) exceeds anchor time ({anchorMs}ms) for event '{matchedEvent.Id}'; triggerOffsetMs clamped to 0ms.",
+                $"OnMechanic leadMs ({watch.LeadMs}ms) exceeds anchor time ({anchorMs}ms) by more than the pre-pull limit for event '{matchedEvent.Id}'; triggerOffsetMs clamped to {TimelineEncounterEvent.MinPrePullOffsetMs}ms.",
                 span);
         }
 
-        triggerOffsetMs = Math.Max(0L, anchorMs - watch.LeadMs);
+        triggerOffsetMs = Math.Max(TimelineEncounterEvent.MinPrePullOffsetMs, rawTriggerMs);
     }
 
     private static List<TimelineEncounterEvent> CollectActionCandidates(
